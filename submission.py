@@ -1,4 +1,4 @@
-from src.baseline import BaselineEngine
+from src.static_engine import make_v1, make_v2
 
 from __future__ import annotations
 
@@ -25,12 +25,13 @@ class Context(Protocol):
     eos_id: int
     max_active: int
 
-def make_engine(
-    context: Context,
-    variant: Literal["optimized", "ablation"]
-) -> Engine:
+def make_engine(context, variant):
+    if variant == "optimized":
+        return make_v2(context)
 
-    if variant not in ("optimized", "ablation"):
-        raise ValueError(f"Unknown variant: {variant}")
+    if variant == "ablation":
+        return make_v1(context)
 
-    return BaselineEngine(context)
+    raise ValueError(
+        f"Unknown variant: {variant}"
+    )
