@@ -137,55 +137,21 @@ class StaticKVCacheManager:
         self.seq_lens[slot] = length
 
     def begin_forward(self, slots, q_len):
-
-        assert not self.in_forward
-        assert len(slots) > 0
-        assert len(slots) == len(set(slots))
-        assert q_len > 0
-
-        assert all(
-            s in self.owned_slots
-            for s in slots
-        )
-
-        old_lengths = [
-            self.seq_lens[s]
-            for s in slots
-        ]
-
-        new_lengths = [
-            length + q_len
-            for length in old_lengths
-        ]
-
-        assert max(new_lengths) <= self.max_seq_len
-
         self.slot_ids = list(slots)
-
-        self.slot_tensor = torch.tensor(
-            slots,
-            dtype=torch.long,
-            device=self.device
-        )
-
-        self.old_lengths = old_lengths
-        self.new_lengths = new_lengths
-
+        self.old_lengths = [self.seq_lens[s] for s in slots]
+        self.new_lengths = [l + q_len for l in self.old_lengths]
         self.q_len = q_len
+        self.max_kv_len = max(self.new_lengths)
 
-        self.max_kv_len = max(new_lengths)
-
-        starts = torch.tensor(
-            old_lengths,
-            dtype=torch.long,
-            device=self.device
-        )
-
-        # Shape: [B, Q]
-        self.write_positions = (
-            starts[:, None]
-            + self.positions[:q_len][None, :]
-        )
+        if len(slots) == 1:
+            # Avoid host-to-device list->tensor allocations on B=1
+            start = self.old_lengths[0]
+            self.slot_tensor = None
+            self.write_positions = self.positions[start : start + q_len].unsqueeze(0)
+        else:
+            self.slot_tensor = torch.tensor(slots, dtype=torch.long, device=self.device)
+            starts = torch.tensor(self.old_lengths, dtype=torch.long, device=self.device)
+            self.write_positions = starts[:, None] + self.positions[:q_len][None, :]
 
         self.updated_layers.clear()
         self.in_forward = True

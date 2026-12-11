@@ -114,21 +114,14 @@ class StaticEngine:
     def step(self, arrivals, emit):
 
         self.steps += 1
-
-        # 1. Receive arrivals.
         self.enqueue(arrivals)
-
-        # 2. FIFO admission.
-        self.admit()
-
-        # 3. Snapshot already-decoding requests.
+        
         decoding = [
             req
             for req in self.active.values()
             if req.prefill_done
         ]
 
-        # V2: batched decoding.
         if self.batched_decode and decoding:
 
             token_ids = (
@@ -148,7 +141,6 @@ class StaticEngine:
                     emit
                 )
 
-        # V1: sequential decoding.
         else:
 
             for req in decoding:
@@ -163,7 +155,7 @@ class StaticEngine:
                     emit
                 )
 
-        # 4. Oldest prefilling request.
+        self.admit()
         prefilling = next(
             (
                 req
@@ -173,7 +165,6 @@ class StaticEngine:
             None
         )
 
-        # 5. Fixed 128-token prefill.
         if prefilling is not None:
 
             token_id = (

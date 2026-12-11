@@ -55,34 +55,13 @@ class StaticModelExecutor:
             )
 
             mask = self.cache.build_attention_mask()
-
-            # Match the usual unmasked SDPA path
-            # when every key is valid and Q=1.
-            #
-            # Also allow the standard causal path
-            # for a fresh, unpadded prompt.
-
-            uniform_lengths = (
-                len(set(
-                    self.cache.old_lengths
-                )) == 1
-            )
-
-            if q_len == 1 and uniform_lengths:
-
+            uniform_lengths = len(set(self.cache.old_lengths)) == 1
+            if (q_len == 1 and uniform_lengths) or all(l == 0 for l in self.cache.old_lengths):
                 mask = None
+            else:
+                mask = self.cache.build_attention_mask()
 
-            elif all(
-                length == 0
-                for length
-                in self.cache.old_lengths
-            ):
-
-                mask = None
-
-            attention_mask = {
-                "full_attention": mask
-            }
+            attention_mask = {"full_attention": mask}
 
             outputs = self.model(
                 input_ids=input_ids,
