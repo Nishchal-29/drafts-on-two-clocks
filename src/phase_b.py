@@ -1,32 +1,39 @@
-"""Phase B stabilization: fixed-shape prefill, optional lean head and admission.
-No workload labels, oracle outputs, CUDA-event timing or calibration in the engine.
-"""
 from collections import deque
 from dataclasses import dataclass
 import torch
 from src.static_executor import StaticModelExecutor
 from src.static_request import StaticRequestState
-
+from src.cuda_graph_decoder import CUDAGraphDecoder
 
 class SimpleLeanExecutor(StaticModelExecutor):
-    """Change ONLY intermediate prefill. Final prefill and decode use V2."""
-    def __init__(self, context):
+    def __init__(self, context, *, contiguous_fast_path=False, use_cuda_graph=False):
         super().__init__(context)
+        self.cache.contiguous_fast_path = contiguous_fast_path
         self.lm_head_calls_avoided = 0
+        self.graph_decode_calls = 0
+        self.graph_decoder = (
+            CUDAGraphDecoder(self.model, self.cache) if use_cuda_graph else None
+        )
 
     @torch.inference_mode()
     def prefill_chunk(self, request, chunk_size=128):
         start = request.prefill_offset
         end = min(start + chunk_size, len(request.prompt_ids))
         if end == len(request.prompt_ids):
-            return super().prefill_chunk(request, chunk_size=chunk_size)
+            tok = super().prefill_chunk(request, chunk_size=chunk_size)
+            request.prompt_tensor = None
+            return tok
 
         assert self.cache.get_seq_length(request.kv_slot_id) == start
-        ids = torch.tensor(
-            [request.prompt_ids[start:end]],
-            dtype=torch.long,
-            device=self.device,
-        )
+        if request.prompt_tensor is not None:
+            ids = request.prompt_tensor[:, start:end]
+        else:
+            ids = torch.tensor(
+                [request.prompt_ids[start:end]],
+                dtype=torch.long,
+                device=self.device,
+            )
+
         self.cache.begin_forward([request.kv_slot_id], end - start)
         try:
             mask = None if start == 0 else self.cache.build_attention_mask()
@@ -49,24 +56,35 @@ class SimpleLeanExecutor(StaticModelExecutor):
         self.lm_head_calls_avoided += 1
         return None
 
-    def get_stats(self):
-        return {**super().get_stats(),
-                'lm_head_calls_avoided': self.lm_head_calls_avoided}
+    @torch.inference_mode()
+    def decode_batch(self, requests):
+        if not requests:
+            return []
+        if self.graph_decoder is not None:
+            token_ids = self.graph_decoder.decode_batch(requests)
+            b = len(requests)
+            self.decode_calls += 1
+            self.decode_tokens += b
+            self.graph_decode_calls += 1
+            self.decode_batch_histogram[b] = self.decode_batch_histogram.get(b, 0) + 1
+            return token_ids
+        return super().decode_batch(requests)
 
+    def get_stats(self):
+        return {
+            **super().get_stats(),
+            "lm_head_calls_avoided": self.lm_head_calls_avoided,
+            "graph_decode_calls": self.graph_decode_calls,
+        }
 
 @dataclass
 class Pending:
     request: StaticRequestState
     bypasses: int = 0
 
-
-# A small, deterministic slot-residence heuristic; not a measured latency model.
-# One chunk is estimated to cost about one decode iteration for ranking purposes.
-# Only relative ordering matters. Age fairness uses admissions, not wall time.
 def choose_pending(waiting, slot_aware, max_bypasses=2):
     if not slot_aware or len(waiting) <= 1:
         return 0
-    # Oldest protected request wins; no repeatedly bypassed request is ignored.
     for i, entry in enumerate(waiting):
         if entry.bypasses >= max_bypasses:
             return i
@@ -76,14 +94,27 @@ def choose_pending(waiting, slot_aware, max_bypasses=2):
 
 
 class SimplePhaseBEngine:
-    def __init__(self, context, *, lean=False, immediate=False,
-                 slot_aware=False, _executor=None, active_chunk=128, idle_chunk=128):
+    def __init__(self, context, *, lean=False, immediate=False, slot_aware=False, active_chunk=128, idle_chunk=128, prestage_prompts=False, contiguous_fast_path=False, use_cuda_graph=False, _executor=None):
         self.max_active = context.max_active
         self.immediate = immediate
         self.slot_aware = slot_aware
-        # _executor is dependency injection for CPU unit tests only.
-        self.executor = _executor if _executor is not None else (
-            SimpleLeanExecutor(context) if lean else StaticModelExecutor(context))
+        self.active_chunk = active_chunk
+        self.idle_chunk = idle_chunk
+        self.prestage_prompts = prestage_prompts
+
+        self.executor = (
+            _executor
+            if _executor is not None
+            else (
+                SimpleLeanExecutor(
+                    context,
+                    contiguous_fast_path=contiguous_fast_path,
+                    use_cuda_graph=use_cuda_graph,
+                )
+                if lean
+                else StaticModelExecutor(context)
+            )
+        )
         self.cache = self.executor.cache
         self.waiting = deque()
         self.active = {}
@@ -92,8 +123,6 @@ class SimplePhaseBEngine:
         self.priority_admissions = 0
         self.protected_admissions = 0
         self.peak_waiting = 0
-        self.active_chunk = active_chunk
-        self.idle_chunk = idle_chunk
         self.chunk_histogram = {}
 
     def enqueue(self, arrivals):
@@ -121,6 +150,12 @@ class SimplePhaseBEngine:
                 entry = self.waiting.popleft()
             r = entry.request
             r.kv_slot_id = self.cache.allocate()
+            if self.prestage_prompts and hasattr(self.executor, "device"):
+                r.prompt_tensor = torch.tensor(
+                    [r.prompt_ids],
+                    dtype=torch.long,
+                    device=self.executor.device,
+                )
             self.active[r.request_id] = r
             count += 1
         return count
@@ -175,15 +210,37 @@ class SimplePhaseBEngine:
 
 
 CONFIGS = {
-    "control":     (False, False, False, 128, 128),
-    "safe-b":      (True,  True,  False, 128, 128),  # Phase B baseline (128)
-    "lean-256":    (True,  True,  False, 256, 256),  # Always 256
-    "lean-256-512":(True,  True,  False, 256, 512),  # 2-tier: 256 active / 512 idle
-    "lean-256-768":(True,  True,  False, 256, 768),  # 2-tier: 256 active / 768 idle
+    "control": dict(
+        lean=False, immediate=False, slot_aware=False,
+        active_chunk=128, idle_chunk=128,
+        prestage_prompts=False, contiguous_fast_path=False, use_cuda_graph=False,
+    ),
+    "safe-b": dict(
+        lean=True, immediate=True, slot_aware=False,
+        active_chunk=128, idle_chunk=128,
+        prestage_prompts=False, contiguous_fast_path=False, use_cuda_graph=False,
+    ),
+    "lean-256": dict(
+        lean=True, immediate=True, slot_aware=False,
+        active_chunk=256, idle_chunk=256,
+        prestage_prompts=False, contiguous_fast_path=False, use_cuda_graph=False,
+    ),
+    "lean-256-512": dict(
+        lean=True, immediate=True, slot_aware=False,
+        active_chunk=256, idle_chunk=512,
+        prestage_prompts=False, contiguous_fast_path=False, use_cuda_graph=False,
+    ),
+    "bplus-fast": dict(
+        lean=True, immediate=True, slot_aware=False,
+        active_chunk=256, idle_chunk=512,
+        prestage_prompts=True, contiguous_fast_path=True, use_cuda_graph=False,
+    ),
+    "bplus-graph": dict(
+        lean=True, immediate=True, slot_aware=False,
+        active_chunk=256, idle_chunk=512,
+        prestage_prompts=True, contiguous_fast_path=True, use_cuda_graph=True,
+    ),
 }
 
-
-def make_simple(context, variant='safe-b'):
-    lean, immediate, slot_aware, active_chunk, idle_chunk = CONFIGS[variant]
-    return SimplePhaseBEngine(context, lean=lean, immediate=immediate,
-                              slot_aware=slot_aware, active_chunk=active_chunk, idle_chunk=idle_chunk)
+def make_simple(context, variant="bplus-graph"):
+    return SimplePhaseBEngine(context, **CONFIGS[variant])

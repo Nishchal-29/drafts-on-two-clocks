@@ -6,8 +6,7 @@ import random
 import statistics
 from pathlib import Path
 
-VARIANTS = ('v0','v2','control','safe-a','reuse','safe-b','slot','safe-c')
-
+VARIANTS = ("v0", "v2", "control", "safe-b", "lean-256", "lean-256-512", "bplus-fast", "bplus-graph")
 
 def save(path, data):
     path=Path(path)
@@ -51,7 +50,7 @@ def summarize(path):
                 row['primary_speedup_vs_v2']=round(statistics.median(m[primary] for m in ref)/statistics.median(m[primary] for m in ms),3)
             row['all_exact']=exact;row['trials']=len(ms)
             print(name,json.dumps(row))
-            for k in ('prefill_calls','decode_calls','mean_decode_batch_size','lm_head_calls_avoided','readmissions','priority_admissions','protected_admissions'):
+            for k in ('prefill_calls','decode_calls', 'graph_decode_calls', 'mean_decode_batch_size','lm_head_calls_avoided','readmissions'):
                 vals=[s[k] for s in g['internal_stats'] if k in s]
                 if vals: print(' ',k,statistics.median(vals))
             if any(g['errors']): print('  errors:',[x for x in g['errors'] if x][:2])
