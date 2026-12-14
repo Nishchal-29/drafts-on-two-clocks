@@ -16,6 +16,7 @@ class StaticRequestState:
     emitted_count: int = 0
 
     last_token: torch.Tensor | None = None
+    prompt_tensor: torch.Tensor | None = None
 
     @property
     def prefill_done(self):

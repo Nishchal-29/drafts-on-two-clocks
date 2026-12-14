@@ -104,11 +104,7 @@ class StaticModelExecutor:
             ) == start
         )
 
-        input_ids = torch.tensor(
-            [request.prompt_ids[start:end]],
-            dtype=torch.long,
-            device=self.device
-        )
+        input_ids = request.prompt_tensor[:, start:end]
 
         logits = self._forward(
             input_ids,
@@ -116,6 +112,8 @@ class StaticModelExecutor:
         )
 
         request.prefill_offset = end
+        if request.prefill_done:
+            request.prompt_tensor = None    
 
         self.prefill_calls += 1
         self.prefill_tokens += end - start
