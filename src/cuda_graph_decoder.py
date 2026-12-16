@@ -27,9 +27,9 @@ class CUDAGraphDecoder:
         self.device = cache_manager.device
         self.B = cache_manager.max_active
         self.S = cache_manager.max_seq_len
-        self.dummy_pos = self.S - 1  # index 839: safe scratch position
-
+        self.dummy_pos = self.S - 1  
         self.static_input_ids = torch.zeros((self.B, 1), dtype=torch.long, device=self.device)
+        self.dummy_token = torch.zeros((1, 1), dtype=torch.long, device=self.device)
         self.static_pos_ids = torch.full((self.B, 1), self.dummy_pos, dtype=torch.long, device=self.device)
         self.static_scatter_idx = torch.full(
             (self.B, cache_manager.num_kv_heads, 1, cache_manager.head_dim),
@@ -75,36 +75,98 @@ class CUDAGraphDecoder:
 
     @torch.inference_mode()
     def decode_batch(self, requests):
-        pos_list = [self.dummy_pos] * self.B
-        tok_list = [0] * self.B
-        active_slots = []
+        if not requests:
+            return []
 
+        assert not self.cache.in_forward
+        pos_list = [self.dummy_pos] * self.B
+        token_rows = [self.dummy_token] * self.B
+
+        active_slots = []
         for req in requests:
             slot = req.kv_slot_id
+            position = self.cache.seq_lens[slot]
+
+            assert slot in self.cache.owned_slots
+            assert req.prefill_done
+            assert not req.is_finished
+            assert req.last_token is not None
+            assert position < self.dummy_pos
+
+            expected_length = (len(req.prompt_ids) + req.emitted_count - 1)
+            assert position == expected_length
             active_slots.append(slot)
-            pos_list[slot] = self.cache.seq_lens[slot]
-            tok_list[slot] = int(req.last_token.item())
+            pos_list[slot] = position
+            token_rows[slot] = req.last_token
 
-        self.static_input_ids[:, 0].copy_(torch.tensor(tok_list, dtype=torch.long))
+        assert len(active_slots) == len(set(active_slots))
+
+        torch.cat(token_rows, dim=0, out=self.static_input_ids)
         self.static_pos_ids[:, 0].copy_(torch.tensor(pos_list, dtype=torch.long))
+    
         self.static_scatter_idx.copy_(
-            self.static_pos_ids[:, None, :, None].expand_as(self.static_scatter_idx)
+            self.static_pos_ids[:, None, :, None]
+            .expand_as(self.static_scatter_idx)
         )
-        k_pos = self.cache.positions[None, None, None, :]  # [1, 1, 1, S]
-        q_pos = self.static_pos_ids[:, None, :, None]      # [B, 1, 1, 1]
+
+        k_pos = self.cache.positions[None, None, None, :]
+        q_pos = self.static_pos_ids[:, None, :, None]
         torch.le(k_pos, q_pos, out=self.static_mask)
-
+        
         self.graph.replay()
-
+        next_tokens = self.static_next_tokens.clone()
+        all_tokens = next_tokens[:, 0].tolist()
+        
         for slot in active_slots:
             self.cache.seq_lens[slot] += 1
 
-        all_tokens = self.static_next_tokens[:, 0].tolist()
         token_ids = []
         for req in requests:
             slot = req.kv_slot_id
-            tok = all_tokens[slot]
-            req.last_token = self.static_next_tokens[slot : slot + 1]
-            token_ids.append(tok)
+            req.last_token = next_tokens[slot:slot + 1]
+            token_ids.append(all_tokens[slot])
 
         return token_ids
+    
+    def reset_buffers(self):
+        """Clear static graph scratch buffers between replays."""
+        self.static_input_ids.zero_()
+        self.static_pos_ids.fill_(self.dummy_pos)
+        self.static_scatter_idx.fill_(self.dummy_pos)
+        self.static_mask.zero_()
+        self.static_mask[:, :, :, 0] = True
+        self.static_next_tokens.zero_()
+
+    def close(self):
+        """Explicitly release CUDA Graph memory pool if tearing down."""
+        if self.graph is not None:
+            self.graph.reset()
+            self.graph = None
+            
+_SHARED_GRAPH_RUNTIMES = {}
+
+
+def get_shared_graph_runtime(model, max_active=8, max_seq_len=840, dtype=torch.float16, device="cuda", contiguous_fast_path=True):
+    from src.kv_cache import StaticKVCacheManager
+
+    key = (id(model), max_active, max_seq_len, dtype, str(device))
+    runtime = _SHARED_GRAPH_RUNTIMES.get(key)
+
+    if runtime is None:
+        cache_mgr = StaticKVCacheManager(
+            config=model.config,
+            max_active=max_active,
+            max_seq_len=max_seq_len,
+            dtype=dtype,
+            device=device,
+            contiguous_fast_path=contiguous_fast_path,
+        )
+        graph_decoder = CUDAGraphDecoder(model, cache_mgr)
+        runtime = (cache_mgr, graph_decoder)
+        _SHARED_GRAPH_RUNTIMES[key] = runtime
+
+    cache_mgr, graph_decoder = runtime
+    cache_mgr.contiguous_fast_path = contiguous_fast_path
+    cache_mgr.reset(zero_buffers=True)
+    graph_decoder.reset_buffers()
+    return cache_mgr, graph_decoder

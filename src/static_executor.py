@@ -2,59 +2,40 @@ import torch
 from src.kv_cache import StaticKVCacheManager, SlotCacheAdapter
 
 class StaticModelExecutor:
-
-    def __init__(self, context):
-
+    def __init__(self, context, cache_manager=None):
         self.model = context.target
         self.device = context.device
         self.config = self.model.config
 
-        assert all(
-            t == "full_attention"
-            for t in self.config.layer_types
-        ), "Sliding attention is not supported"
+        assert all(t == "full_attention" for t in self.config.layer_types), "Sliding attention is not supported"
+        if cache_manager is not None:
+            self.cache = cache_manager
+        else:
+            self.cache = StaticKVCacheManager(
+                config=self.config,
+                max_active=context.max_active,
+                max_seq_len=840,
+                dtype=next(self.model.parameters()).dtype,
+                device=self.device,
+            )
 
-        self.cache = StaticKVCacheManager(
-            config=self.config,
-            max_active=context.max_active,
-            max_seq_len=832,
-            dtype=next(
-                self.model.parameters()
-            ).dtype,
-            device=self.device
-        )
-
-        self.adapter = SlotCacheAdapter(
-            self.cache
-        )
-
+        self.adapter = SlotCacheAdapter(self.cache)
         self.prefill_calls = 0
         self.prefill_tokens = 0
 
         self.decode_calls = 0
         self.decode_tokens = 0
-
         self.decode_batch_histogram = {}
 
     @torch.inference_mode()
     def _forward(self, input_ids, slots):
-
         batch_size, q_len = input_ids.shape
-
         assert batch_size == len(slots)
 
-        self.cache.begin_forward(
-            slots,
-            q_len
-        )
+        self.cache.begin_forward(slots, q_len)
 
         try:
-
-            position_ids = (
-                self.cache.write_positions
-            )
-
-            mask = self.cache.build_attention_mask()
+            position_ids = (self.cache.write_positions)
             uniform_lengths = len(set(self.cache.old_lengths)) == 1
             if (q_len == 1 and uniform_lengths) or all(l == 0 for l in self.cache.old_lengths):
                 mask = None
@@ -104,6 +85,13 @@ class StaticModelExecutor:
             ) == start
         )
 
+        if getattr(request, "prompt_tensor", None) is None:
+            request.prompt_tensor = torch.tensor(
+                [request.prompt_ids],
+                dtype=torch.long,
+                device=self.device
+            )
+            
         input_ids = request.prompt_tensor[:, start:end]
 
         logits = self._forward(

@@ -3,17 +3,29 @@ from dataclasses import dataclass
 import torch
 from src.static_executor import StaticModelExecutor
 from src.static_request import StaticRequestState
-from src.cuda_graph_decoder import CUDAGraphDecoder
+from src.cuda_graph_decoder import CUDAGraphDecoder, get_shared_graph_runtime
+from src.prefix_cache import InReplayPrefixCache
 
 class SimpleLeanExecutor(StaticModelExecutor):
     def __init__(self, context, *, contiguous_fast_path=False, use_cuda_graph=False):
-        super().__init__(context)
-        self.cache.contiguous_fast_path = contiguous_fast_path
+        if use_cuda_graph:
+            cache_mgr, graph_decoder = get_shared_graph_runtime(
+                model=context.target,
+                max_active=context.max_active,
+                max_seq_len=840,
+                dtype=next(context.target.parameters()).dtype,
+                device=context.device,
+                contiguous_fast_path=contiguous_fast_path,
+            )
+            super().__init__(context, cache_manager=cache_mgr)
+            self.graph_decoder = graph_decoder
+        else:
+            super().__init__(context)
+            self.cache.contiguous_fast_path = contiguous_fast_path
+            self.graph_decoder = None
+            
         self.lm_head_calls_avoided = 0
         self.graph_decode_calls = 0
-        self.graph_decoder = (
-            CUDAGraphDecoder(self.model, self.cache) if use_cuda_graph else None
-        )
 
     @torch.inference_mode()
     def prefill_chunk(self, request, chunk_size=128):
@@ -94,7 +106,7 @@ def choose_pending(waiting, slot_aware, max_bypasses=2):
 
 
 class SimplePhaseBEngine:
-    def __init__(self, context, *, lean=False, immediate=False, slot_aware=False, active_chunk=128, idle_chunk=128, prestage_prompts=False, contiguous_fast_path=False, use_cuda_graph=False, _executor=None):
+    def __init__(self, context, *, lean=False, immediate=False, slot_aware=False, active_chunk=128, idle_chunk=128, prestage_prompts=False, contiguous_fast_path=False, use_cuda_graph=False, _executor=None, prefix_cache=False):
         self.max_active = context.max_active
         self.immediate = immediate
         self.slot_aware = slot_aware
@@ -124,6 +136,19 @@ class SimplePhaseBEngine:
         self.protected_admissions = 0
         self.peak_waiting = 0
         self.chunk_histogram = {}
+        self.prefix_cache = (
+            InReplayPrefixCache(
+                num_layers=self.cache.num_layers,
+                num_kv_heads=self.cache.num_kv_heads,
+                head_dim=self.cache.head_dim,
+                block_size=16,
+                max_blocks=1152,
+                dtype=self.cache.dtype,
+                device=self.cache.device,
+            )
+            if (prefix_cache and hasattr(self.cache, "k_cache"))
+            else None
+        )
 
     def enqueue(self, arrivals):
         for a in arrivals:
@@ -176,7 +201,6 @@ class SimplePhaseBEngine:
         self.steps += 1
         self.enqueue(arrivals)
         self.admit()
-        # Snapshot before prefill: at most one output per request per step.
         decoding = [r for r in self.active.values() if r.prefill_done]
         if decoding:
             tokens = self.executor.decode_batch(decoding)
@@ -184,15 +208,22 @@ class SimplePhaseBEngine:
                 self.commit(r, token, emit)
         if self.immediate and self.waiting:
             self.readmissions += self.admit()
-        # Preserve admission order and finish the oldest prefill. No preemption.
         r = next((r for r in self.active.values() if not r.prefill_done), None)
         if r is not None:
+            if r.prefill_offset == 0 and self.prefix_cache is not None:
+                block_ids, matched_tokens = self.prefix_cache.match(r.prompt_ids)
+                if matched_tokens > 0:
+                    self.prefix_cache.restore_to_slot(self.cache, r.kv_slot_id, block_ids)
+                    r.prefill_offset = matched_tokens
+
             has_active_streams = any(req.prefill_done for req in self.active.values())
             chunk = self.active_chunk if has_active_streams else self.idle_chunk
             actual = min(chunk, r.remaining_prefill)
-            self.chunk_histogram[actual] = self.chunk_histogram.get(actual, 0) + 1
-
+            self.chunk_histogram[actual] = (self.chunk_histogram.get(actual, 0) + 1)
             token = self.executor.prefill_chunk(r, chunk)
+
+            if self.prefix_cache is not None:
+                self.prefix_cache.insert_from_slot(self.cache, r.kv_slot_id, r.prompt_ids, r.prefill_offset)
             if token is not None:
                 self.commit(r, token, emit)
 
@@ -201,12 +232,20 @@ class SimplePhaseBEngine:
         return bool(self.active or self.waiting)
 
     def get_stats(self):
-        return {**self.executor.get_stats(), 'steps': self.steps,
-                'readmissions': self.readmissions,
-                'priority_admissions': self.priority_admissions,
-                'protected_admissions': self.protected_admissions,
-                'peak_waiting': self.peak_waiting,
-                'lm_head_calls_avoided': getattr(self.executor, 'lm_head_calls_avoided', 0)}
+        stats = {
+            **self.executor.get_stats(),
+            "steps": self.steps,
+            "readmissions": self.readmissions,
+            "priority_admissions": self.priority_admissions,
+            "protected_admissions": self.protected_admissions,
+            "peak_waiting": self.peak_waiting,
+            "lm_head_calls_avoided": getattr(
+                self.executor, "lm_head_calls_avoided", 0
+            ),
+        }
+        if self.prefix_cache is not None:
+            stats.update(self.prefix_cache.get_stats())
+        return stats
 
 
 CONFIGS = {
@@ -239,6 +278,13 @@ CONFIGS = {
         lean=True, immediate=True, slot_aware=False,
         active_chunk=256, idle_chunk=512,
         prestage_prompts=True, contiguous_fast_path=True, use_cuda_graph=True,
+    ),
+    "phase-c": dict(
+        lean=True, immediate=True, slot_aware=False,
+        active_chunk=256, idle_chunk=512,
+        prestage_prompts=True, contiguous_fast_path=True,
+        use_cuda_graph=False,  # flip to True if bplus-graph passed exactness
+        prefix_cache=True,
     ),
 }
 

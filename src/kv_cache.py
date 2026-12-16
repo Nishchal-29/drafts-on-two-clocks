@@ -90,6 +90,19 @@ class StaticKVCacheManager:
         self.seq_lens[slot] = length
 
     def begin_forward(self, slots, q_len):
+        assert not self.in_forward
+        assert len(slots) > 0
+        assert len(slots) == len(set(slots))
+        assert q_len > 0
+
+        assert all(s in self.owned_slots for s in slots)
+
+        b = len(slots)
+
+        old_lengths = [self.seq_lens[s] for s in slots]
+        new_lengths = [l + q_len for l in old_lengths]
+
+        assert max(new_lengths) <= self.max_seq_len
         b = len(slots)
         old_lengths = [self.seq_lens[s] for s in slots]
         new_lengths = [l + q_len for l in old_lengths]
@@ -166,27 +179,41 @@ class StaticKVCacheManager:
 
         self.updated_layers += 1
         return keys, values
+    
+    def end_forward(self):
+        assert self.in_forward
+
+        assert self.updated_layers == self.num_layers, (
+            f"Expected {self.num_layers} layer updates, "
+            f"got {self.updated_layers}"
+        )
+
+        for slot, length in zip(self.slot_ids, self.new_lengths):
+            self.seq_lens[slot] = length
+
+        self.in_forward = False
 
     def abort_forward(self):
         self.in_forward = False
-        self.updated_layers.clear()
+        self.updated_layers = 0
 
-    def reset(self):
-
+    def reset(self, zero_buffers=False):
         assert not self.in_forward
-
-        self.seq_lens = [
-            0
-        ] * self.max_active
-
-        self.free_slots = set(
-            range(self.max_active)
-        )
-
+        self.seq_lens = [0] * self.max_active
+        self.free_slots = set(range(self.max_active))
         self.owned_slots.clear()
-
-        self.updated_layers.clear()
-
+        self.updated_layers = 0
+        self.slot_ids = None
+        self.slot_tensor = None
+        self.contiguous_slice = None
+        self.old_lengths = None
+        self.new_lengths = None
+        self.write_positions = None
+        self.max_kv_len = 0
+        self.q_len = 0
+        if zero_buffers:
+            self.k_cache.zero_()
+            self.v_cache.zero_()
 
 class SlotCacheAdapter(Cache):
 
