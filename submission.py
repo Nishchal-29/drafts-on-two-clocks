@@ -1,7 +1,5 @@
-from src.static_engine import make_v1, make_v2
-
 from __future__ import annotations
-
+from src.static_engine import make_v1, make_v2
 from typing import TYPE_CHECKING, Callable, Literal, Protocol, TypedDict
 
 if TYPE_CHECKING:

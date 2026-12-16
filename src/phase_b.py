@@ -283,7 +283,18 @@ CONFIGS = {
         lean=True, immediate=True, slot_aware=False,
         active_chunk=256, idle_chunk=512,
         prestage_prompts=True, contiguous_fast_path=True,
-        use_cuda_graph=False,  # flip to True if bplus-graph passed exactness
+        use_cuda_graph=False, 
+        prefix_cache=True,
+    ),
+    "phase-c-graph": dict(
+        lean=True,
+        immediate=True,
+        slot_aware=False,
+        active_chunk=256,
+        idle_chunk=512,
+        prestage_prompts=True,
+        contiguous_fast_path=True,
+        use_cuda_graph=True,
         prefix_cache=True,
     ),
 }

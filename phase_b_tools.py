@@ -6,7 +6,7 @@ import random
 import statistics
 from pathlib import Path
 
-VARIANTS = ("v0", "v2", "control", "safe-b", "lean-256", "lean-256-512", "bplus-fast", "bplus-graph")
+VARIANTS = ("v0", "v2", "control", "safe-b", "lean-256", "lean-256-512", "bplus-fast", "bplus-graph", "phase-c", "phase-c-graph")
 
 def save(path, data):
     path=Path(path)
@@ -50,7 +50,7 @@ def summarize(path):
                 row['primary_speedup_vs_v2']=round(statistics.median(m[primary] for m in ref)/statistics.median(m[primary] for m in ms),3)
             row['all_exact']=exact;row['trials']=len(ms)
             print(name,json.dumps(row))
-            for k in ('prefill_calls','decode_calls', 'graph_decode_calls', 'mean_decode_batch_size','lm_head_calls_avoided','readmissions'):
+            for k in ('prefill_calls','decode_calls', 'graph_decode_calls', 'mean_decode_batch_size','lm_head_calls_avoided','readmissions', 'prefix_hit_requests', 'prefix_hit_tokens'):
                 vals=[s[k] for s in g['internal_stats'] if k in s]
                 if vals: print(' ',k,statistics.median(vals))
             if any(g['errors']): print('  errors:',[x for x in g['errors'] if x][:2])
@@ -154,7 +154,7 @@ def execute(args):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('command',choices=('bench','stress','summary'))
-    p.add_argument('--variants',nargs='+',choices=VARIANTS,default=['v2','safe-a','reuse','safe-b','slot','safe-c'])
+    p.add_argument('--variants',nargs='+',choices=VARIANTS,default=['v2', 'control', 'safe-b', 'lean-256', 'lean-256-512', 'bplus-fast', 'phase-c', 'phase-c-graph'])
     p.add_argument('--trials',type=int,default=None)
     p.add_argument('--seed',nargs='+',type=int,default=[729,1931])
     p.add_argument('--out',default='results/phase_b_simple.json')
