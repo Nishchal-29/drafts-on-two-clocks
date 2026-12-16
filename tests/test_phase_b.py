@@ -1,7 +1,7 @@
 """CPU tests of orchestration using a synthetic executor; not Qwen exactness."""
 import unittest
 from types import SimpleNamespace
-from src.phase_b import SimplePhaseBEngine, Pending, choose_pending
+from src.phase_b import SimplePhaseBEngine, CONFIGS
 
 
 class FakeCache:
@@ -21,7 +21,6 @@ class FakeExecutor:
         self.cache=FakeCache(n)
         self.calls=[]
     def prefill_chunk(self,r,c=128):
-        assert c==128
         end=min(r.prefill_offset+c,len(r.prompt_ids))
         self.calls.append(('prefill',r.request_id,end-r.prefill_offset))
         r.prefill_offset=end
@@ -102,5 +101,22 @@ class Tests(unittest.TestCase):
             if not e.has_work: break
         self.assertFalse(e.has_work)
         self.assertEqual(total,{r['request_id']:r['output_tokens'] for r in arrivals})
+    def test_bplus_configs_exist_and_run_on_fake_executor(self):
+        for name in ("bplus-fast", "bplus-graph"):
+            self.assertIn(name, CONFIGS)
+            self.assertEqual(CONFIGS[name]["active_chunk"], 256)
+            self.assertEqual(CONFIGS[name]["idle_chunk"], 512)
+            self.assertTrue(CONFIGS[name]["prestage_prompts"])
+            self.assertTrue(CONFIGS[name]["contiguous_fast_path"])
+
+        self.assertFalse(CONFIGS["bplus-fast"]["use_cuda_graph"])
+        self.assertTrue(CONFIGS["bplus-graph"]["use_cuda_graph"])
+
+        e = make(2, **CONFIGS["bplus-fast"])
+        out = []
+        e.step([req("a", 300, 2), req("b", 100, 1)], lambda r, t: out.append((r, t)))
+        while e.has_work:
+            e.step([], lambda r, t: out.append((r, t)))
+        self.assertEqual(len(out), 3)
 
 if __name__=='__main__': unittest.main()
