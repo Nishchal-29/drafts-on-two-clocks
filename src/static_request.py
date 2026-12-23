@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import torch
 
 @dataclass
@@ -17,6 +17,13 @@ class StaticRequestState:
 
     last_token: torch.Tensor | None = None
     prompt_tensor: torch.Tensor | None = None
+    # Host-side committed history; never contains unverified draft tokens.
+    output_ids: list[int] = field(default_factory=list)
+    # Lazy, request-owned serial target state, created only on a risky logit
+    # decision. Never shared between requests or across replays.
+    reference_cache: object | None = None
+    reference_token: torch.Tensor | None = None
+    reference_count: int = 0
 
     @property
     def prefill_done(self):
