@@ -87,7 +87,7 @@ def execute(args):
     from src.model import load_context,TARGET_REVISION
     from src.baseline import BaselineEngine
     from src.static_engine import make_v2
-    from src.phase_b import make_simple
+    from src.phase_b_and_c import make_simple
     from tests.oracle import oracle_generate
     from practice import run_replay
     from metrics import calculate_metrics

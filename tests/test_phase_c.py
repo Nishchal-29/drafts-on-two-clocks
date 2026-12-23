@@ -103,7 +103,7 @@ class TestPrefixCacheGPUExactness(unittest.TestCase):
 
     def _run_and_verify(self, requests):
         from collections import defaultdict
-        from src.phase_b import make_simple
+        from src.phase_b_and_c import make_simple
         from tests.oracle import oracle_generate
 
         engine = make_simple(self.ctx, "phase-c")
@@ -152,7 +152,7 @@ class TestPrefixCacheGPUExactness(unittest.TestCase):
         self.assertGreaterEqual(stats["prefix_hit_tokens"], 112 + 496 + 192)
 
     def test_replay_isolation_starts_empty(self):
-        from src.phase_b import make_simple
+        from src.phase_b_and_c import make_simple
         e1 = make_simple(self.ctx, "phase-c")
         e2 = make_simple(self.ctx, "phase-c")
         self.assertEqual(e1.prefix_cache.num_blocks, 0)

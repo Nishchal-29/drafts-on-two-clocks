@@ -1,7 +1,7 @@
 """CPU tests of orchestration using a synthetic executor; not Qwen exactness."""
 import unittest
 from types import SimpleNamespace
-from src.phase_b import SimplePhaseBEngine, CONFIGS
+from src.phase_b_and_c import SimplePhaseBEngine, CONFIGS
 
 
 class FakeCache:
