@@ -1,5 +1,6 @@
 import torch
 from transformers.cache_utils import Cache
+from src.speculative.numerics import top_two_margin
 
 class GraphSlotCacheAdapter(Cache):
     def __init__(self, manager, write_pos_expanded):
@@ -41,6 +42,7 @@ class CUDAGraphDecoder:
         self.static_mask[:, :, :, 0] = True  # prevent all-False softmax NaN
 
         self.static_next_tokens = torch.zeros((self.B, 1), dtype=torch.long, device=self.device)
+        self.static_logits = None
 
         self.adapter = GraphSlotCacheAdapter(cache_manager, self.static_scatter_idx)
         self.graph = None
@@ -56,7 +58,10 @@ class CUDAGraphDecoder:
             use_cache=True,
             return_dict=True,
         )
-        next_toks = outputs.logits[:, -1, :].argmax(dim=-1, keepdim=True)
+        # Keep the captured output alive for optional Phase D confidence checks.
+        # The graph's original argmax and Q=1 kernel path remain unchanged.
+        self.static_logits = outputs.logits[:, -1, :]
+        next_toks = self.static_logits.argmax(dim=-1, keepdim=True)
         self.static_next_tokens.copy_(next_toks)
 
     def _capture(self):
@@ -74,9 +79,9 @@ class CUDAGraphDecoder:
         torch.cuda.synchronize(self.device)
 
     @torch.inference_mode()
-    def decode_batch(self, requests):
+    def decode_batch(self, requests, *, return_margins=False):
         if not requests:
-            return []
+            return ([], []) if return_margins else []
 
         assert not self.cache.in_forward
         pos_list = [self.dummy_pos] * self.B
@@ -115,6 +120,7 @@ class CUDAGraphDecoder:
         
         self.graph.replay()
         next_tokens = self.static_next_tokens.clone()
+        margins = top_two_margin(self.static_logits).tolist() if return_margins else None
         all_tokens = next_tokens[:, 0].tolist()
         
         for slot in active_slots:
@@ -126,7 +132,7 @@ class CUDAGraphDecoder:
             req.last_token = next_tokens[slot:slot + 1]
             token_ids.append(all_tokens[slot])
 
-        return token_ids
+        return (token_ids, [margins[s] for s in active_slots]) if return_margins else token_ids
     
     def reset_buffers(self):
         """Clear static graph scratch buffers between replays."""
@@ -142,6 +148,7 @@ class CUDAGraphDecoder:
         if self.graph is not None:
             self.graph.reset()
             self.graph = None
+        self.static_logits = None
             
 _SHARED_GRAPH_RUNTIMES = {}
 

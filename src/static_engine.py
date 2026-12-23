@@ -84,6 +84,7 @@ class StaticEngine:
         )
 
         request.emitted_count += 1
+        request.output_ids.append(int(token_id))
 
         # Check cache invariant.
         expected_length = (
