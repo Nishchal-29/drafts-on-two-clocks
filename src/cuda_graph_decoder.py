@@ -16,7 +16,7 @@ class GraphSlotCacheAdapter(Cache):
         return layer_k, layer_v
 
     def get_seq_length(self, layer_idx=0):
-        return self.manager.max_seq_len - 1
+        return self.manager.max_seq_len - self.write_pos_expanded.shape[2]
 
     def get_max_cache_shape(self, layer_idx=0):
         return self.manager.max_seq_len
@@ -150,10 +150,83 @@ class CUDAGraphDecoder:
             self.graph = None
         self.static_logits = None
             
+class CUDAGraphVerifier(CUDAGraphDecoder):
+    """Fixed-slot B=8, Q=5 verification sharing the decoder's KV storage."""
+    Q = 5
+
+    def __init__(self, model, cache_manager):
+        self.model, self.cache = model, cache_manager
+        self.device = cache_manager.device
+        self.B, self.S = cache_manager.max_active, cache_manager.max_seq_len
+        assert self.B == 8 and self.S >= 848
+        self.dummy_start = self.S - self.Q
+        self.static_input_ids = torch.zeros((self.B, self.Q), dtype=torch.long, device=self.device)
+        self.static_pos_ids = torch.arange(self.dummy_start, self.S, device=self.device).repeat(self.B, 1)
+        self.static_scatter_idx = self.static_pos_ids[:, None, :, None].expand(
+            self.B, cache_manager.num_kv_heads, self.Q, cache_manager.head_dim).clone()
+        self.static_mask = torch.zeros((self.B, 1, self.Q, self.S), dtype=torch.bool, device=self.device)
+        self.static_mask[..., 0] = True
+        self.static_next_tokens = torch.zeros_like(self.static_input_ids)
+        self.static_margins = torch.zeros((self.B, self.Q), dtype=torch.float32, device=self.device)
+        self.static_logits = None
+        self.adapter = GraphSlotCacheAdapter(cache_manager, self.static_scatter_idx)
+        self.graph = None
+        self._capture()
+
+    @torch.inference_mode()
+    def _run_step(self):
+        output = self.model(
+            input_ids=self.static_input_ids, position_ids=self.static_pos_ids,
+            attention_mask={"full_attention": self.static_mask},
+            past_key_values=self.adapter, use_cache=True, return_dict=True,
+        )
+        # Separate argmax preserves the lowest-ID tie behavior of the oracle.
+        # Only two tiny outputs survive capture; no full-logit host transfer.
+        self.static_next_tokens.copy_(output.logits.argmax(dim=-1))
+        self.static_margins.copy_(top_two_margin(output.logits))
+
+    @torch.inference_mode()
+    def verify(self, rows, slots, *, return_margins=True):
+        assert rows and len(rows) == len(slots) == len(set(slots))
+        assert not self.cache.in_forward
+        padded = [[0] * self.Q for _ in range(self.B)]
+        positions = [list(range(self.dummy_start, self.S)) for _ in range(self.B)]
+        old_lengths = [self.cache.get_seq_length(slot) for slot in slots]
+        for slot, old, row in zip(slots, old_lengths, rows, strict=True):
+            assert slot in self.cache.owned_slots
+            assert 2 <= len(row) <= self.Q and old + self.Q <= self.dummy_start
+            padded[slot] = list(row) + [0] * (self.Q - len(row))
+            positions[slot] = list(range(old, old + self.Q))
+        self.static_input_ids.copy_(torch.tensor(padded, dtype=torch.long))
+        self.static_pos_ids.copy_(torch.tensor(positions, dtype=torch.long))
+        self.static_scatter_idx.copy_(self.static_pos_ids[:, None, :, None].expand_as(self.static_scatter_idx))
+        torch.le(self.cache.positions[None, None, None, :],
+                 self.static_pos_ids[:, None, :, None], out=self.static_mask)
+        self.graph.replay()
+        # Clone tiny predictions: request.last_token may outlive this replay.
+        # Gather in request order, including non-contiguous slots.
+        index = torch.tensor(slots, dtype=torch.long, device=self.device)
+        predictions = self.static_next_tokens.index_select(0, index)
+        margins = self.static_margins.index_select(0, index).tolist() if return_margins else None
+        target_ids = predictions.tolist()
+        for slot, old in zip(slots, old_lengths, strict=True):
+            self.cache.seq_lens[slot] = old + self.Q
+        return predictions, target_ids, margins
+
+    def reset_buffers(self):
+        self.static_input_ids.zero_()
+        self.static_pos_ids.copy_(torch.arange(self.dummy_start, self.S, device=self.device))
+        self.static_scatter_idx.copy_(self.static_pos_ids[:, None, :, None].expand_as(self.static_scatter_idx))
+        self.static_mask.zero_()
+        self.static_mask[..., 0] = True
+        self.static_next_tokens.zero_()
+        self.static_margins.zero_()
+
+
 _SHARED_GRAPH_RUNTIMES = {}
 
 
-def get_shared_graph_runtime(model, max_active=8, max_seq_len=840, dtype=torch.float16, device="cuda", contiguous_fast_path=True):
+def get_shared_graph_runtime(model, max_active=8, max_seq_len=840, dtype=torch.float16, device="cuda", contiguous_fast_path=True, *, use_verify_graph=False):
     from src.kv_cache import StaticKVCacheManager
 
     key = (id(model), max_active, max_seq_len, dtype, str(device))
@@ -169,11 +242,26 @@ def get_shared_graph_runtime(model, max_active=8, max_seq_len=840, dtype=torch.f
             contiguous_fast_path=contiguous_fast_path,
         )
         graph_decoder = CUDAGraphDecoder(model, cache_mgr)
-        runtime = (cache_mgr, graph_decoder)
+        runtime = (cache_mgr, graph_decoder, None)
         _SHARED_GRAPH_RUNTIMES[key] = runtime
 
-    cache_mgr, graph_decoder = runtime
+    cache_mgr, graph_decoder, verifier = runtime
+    if use_verify_graph and verifier is None:
+        verifier = CUDAGraphVerifier(model, cache_mgr)
+        _SHARED_GRAPH_RUNTIMES[key] = (cache_mgr, graph_decoder, verifier)
     cache_mgr.contiguous_fast_path = contiguous_fast_path
     cache_mgr.reset(zero_buffers=True)
     graph_decoder.reset_buffers()
-    return cache_mgr, graph_decoder
+    if verifier is not None:
+        verifier.reset_buffers()
+    return (cache_mgr, graph_decoder, verifier) if use_verify_graph else (cache_mgr, graph_decoder)
+
+
+def clear_shared_graph_runtimes(model):
+    """Benchmark lifecycle only: call with no live engines using the graphs."""
+    for key in list(_SHARED_GRAPH_RUNTIMES):
+        if key[0] == id(model):
+            _, decoder, verifier = _SHARED_GRAPH_RUNTIMES.pop(key)
+            decoder.close()
+            if verifier is not None:
+                verifier.close()
