@@ -24,6 +24,9 @@ class StaticRequestState:
     reference_cache: object | None = None
     reference_token: torch.Tensor | None = None
     reference_count: int = 0
+    # True while the retained KV contains any eager Q>1 verification state.
+    # Includes rows with K=0 in a padded batch, not just accepted drafts.
+    speculative_kv: bool = False
 
     @property
     def prefill_done(self):

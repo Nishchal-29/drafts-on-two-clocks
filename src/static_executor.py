@@ -1,7 +1,8 @@
 import math
+from time import perf_counter
 import torch
 from src.kv_cache import StaticKVCacheManager, SlotCacheAdapter
-from src.speculative.verification import draft_budget, greedy_commit, needs_serial_check
+from src.speculative.verification import draft_budget, greedy_commit, needs_serial_check, q1_resolves
 from src.speculative.numerics import top_two_margin
 
 class StaticModelExecutor:
@@ -30,6 +31,17 @@ class StaticModelExecutor:
         self.decode_tokens = 0
         self.decode_batch_histogram = {}
         self.verify_calls = 0
+        self.graph_verify_calls = 0
+        self.eager_verify_calls = 0
+        self.graph_verify_batch_histogram = {}
+        self.eager_verify_batch_histogram = {}
+        self.graph_verify_wall_ms = 0.0
+        self.eager_verify_wall_ms = 0.0
+        self.graph_verify_physical_tokens = 0
+        self.graph_verify_inactive_tokens = 0
+        self.verify_physical_q_histogram = {}
+        self.early_emit_groups = 0
+        self.early_emit_tokens = 0
         self.verify_q_histogram = {}
         self.verify_input_tokens = 0
         self.verify_proposed_tokens = 0
@@ -39,6 +51,17 @@ class StaticModelExecutor:
         self.verify_rolled_back_positions = 0
         # Disabled for existing Phase A/B/C. Phase D enables the guard.
         self.logit_margin = None
+        self.guard_scope = 'all'  # legacy D.1/D.2 behavior
+        self.guard_fallback = 'serial'
+        self.q1_recheck_calls = 0
+        self.q1_recheck_rows = 0
+        self.q1_recheck_resolved_rows = 0
+        self.q1_recheck_escalated_rows = 0
+        self.q1_recheck_changed_first = 0
+        self.q1_recheck_wall_ms = 0.0
+        self.serial_recheck_wall_ms = 0.0
+        self.guard_checked_rows = {'prefill': 0, 'graph-q1': 0, 'eager-q1': 0, 'padded-verify': 0}
+        self.serial_guard_sources = dict.fromkeys(self.guard_checked_rows, 0)
         self.serial_recheck_rows = 0
         self.serial_changed_groups = 0
         self.serial_target_calls = 0
@@ -47,6 +70,29 @@ class StaticModelExecutor:
         self.serial_decode_calls = 0
         self.serial_corrections = []
         self.decision_trace = {}
+
+    def _guard_enabled(self, source, req=None):
+        if self.logit_margin is None or self.guard_scope == 'off':
+            return False
+        if self.guard_scope == 'all' or source == 'padded-verify':
+            return True
+        return (self.guard_scope == 'verify-history' and source in ('graph-q1', 'eager-q1')
+                and req is not None and req.speculative_kv)
+
+    @torch.inference_mode()
+    def _raw_q1_recheck(self, requests):
+        """One Q=1 target call on rolled-back rows; not a scheduler round.
+
+        SimpleLeanExecutor overrides this with the existing fixed-8 graph.
+        No recursive decode/guard call, no host commits, no extra graph pool.
+        """
+        inputs = torch.cat([r.last_token for r in requests], dim=0)
+        logits = self._forward(inputs, [r.kv_slot_id for r in requests])[:, -1, :]
+        tokens = logits.argmax(dim=-1, keepdim=True)
+        ids, margins = tokens[:, 0].tolist(), top_two_margin(logits).tolist()
+        for i, req in enumerate(requests):
+            req.last_token = tokens[i:i+1]
+        return ids, margins
 
     def _serial_forward(self, ids, cache, kind):
         """The same pinned target's normal single-request FP16 forward."""
@@ -130,30 +176,39 @@ class StaticModelExecutor:
         self.cache.rollback(req.kv_slot_id, length)
         req.reference_cache, req.reference_token, req.reference_count = cache, token, count
         req.last_token = token
+        req.speculative_kv = False
         return group, accepted
+
+    def _run_serial_recheck(self, req, draft, group, margins, *, source):
+        started = perf_counter()
+        self.serial_recheck_rows += 1
+        self.serial_guard_sources[source] += 1
+        corrected, accepted = self._serial_verify(req, draft)
+        self.serial_recheck_wall_ms += (perf_counter() - started) * 1000
+        self.serial_changed_groups += int(corrected != group)
+        if corrected != group and len(self.serial_corrections) < 16:
+            self.serial_corrections.append({
+                'request_id': req.request_id, 'output_offset': len(req.output_ids),
+                'source': source, 'fast': list(group), 'serial': corrected,
+                'margins': [m if math.isfinite(m) else str(m) for m in margins[:len(group)]],
+            })
+        return corrected, accepted
+
+    def _trace_decision(self, req, draft, group, margins, committed, *, source, serial_checked=False, q1=None):
+        self.decision_trace.setdefault(req.request_id, []).append({
+            'offset': len(req.output_ids), 'source': source,
+            'draft': list(draft), 'fast': list(group), 'committed': list(committed),
+            'margins': [m if math.isfinite(m) else str(m) for m in margins[:len(draft)+1]],
+            'serial_checked': serial_checked, 'q1_recheck': q1,
+        })
 
     def _maybe_serial_recheck(self, req, draft, group, margins, *, source):
         result = None
+        self.guard_checked_rows[source] += 1
         if needs_serial_check(margins, len(group), self.logit_margin):
-            self.serial_recheck_rows += 1
-            corrected, accepted = self._serial_verify(req, draft)
-            self.serial_changed_groups += int(corrected != group)
-            if corrected != group and len(self.serial_corrections) < 16:
-                self.serial_corrections.append({
-                    'request_id': req.request_id, 'output_offset': len(req.output_ids),
-                    'fast': list(group), 'serial': corrected,
-                    'margins': [m if math.isfinite(m) else str(m) for m in margins[:len(group)]],
-                })
-            result = corrected, accepted
-        # Host-only per-replay diagnostic, no extra GPU synchronization. Kept
-        # out of normal result JSON except when a mismatch needs explanation.
-        self.decision_trace.setdefault(req.request_id, []).append({
-            'offset': len(req.output_ids), 'source': source,
-            'draft': list(draft), 'fast': list(group),
-            'committed': list(result[0] if result is not None else group),
-            'margins': [m if math.isfinite(m) else str(m) for m in margins[:len(draft)+1]],
-            'serial_checked': result is not None,
-        })
+            result = self._run_serial_recheck(req, draft, group, margins, source=source)
+        self._trace_decision(req, draft, group, margins, result[0] if result else group,
+                             source=source, serial_checked=result is not None)
         return result
 
     @torch.inference_mode()
@@ -247,7 +302,7 @@ class StaticModelExecutor:
         )
 
         request.last_token = next_token
-        margin = top_two_margin(logits[:, -1, :]).item() if self.logit_margin is not None else None
+        margin = top_two_margin(logits[:, -1, :]).item() if self._guard_enabled('prefill', request) else None
         ident = int(next_token.item())
         if margin is not None:
             corrected = self._maybe_serial_recheck(request, [], [ident], [margin], source='prefill')
@@ -315,8 +370,8 @@ class StaticModelExecutor:
             dim=-1,
             keepdim=True
         )
-        margins = (top_two_margin(logits[:, -1, :]).tolist()
-                   if self.logit_margin is not None else None)
+        guarded = [self._guard_enabled('eager-q1', r) for r in requests]
+        margins = top_two_margin(logits[:, -1, :]).tolist() if any(guarded) else None
 
         # One device-to-host transfer.
         token_ids = (
@@ -342,7 +397,7 @@ class StaticModelExecutor:
             req.last_token = next_tokens[
                 i:i+1
             ]
-            if margins is not None:
+            if guarded[i]:
                 corrected = self._maybe_serial_recheck(req, [], [token_ids[i]], [margins[i]], source='eager-q1')
                 if corrected is not None:
                     token_ids[i] = corrected[0][0]
@@ -350,14 +405,41 @@ class StaticModelExecutor:
         return token_ids
 
     @torch.inference_mode()
-    def verify_batch(self, requests, proposals):
+    def _verify_forward(self, rows, slots, *, guarded):
+        """Return stable device predictions, host IDs/margins and physical Q."""
+        started = perf_counter()
+        verifier = getattr(self, 'graph_verifier', None)
+        if verifier is not None and len(rows) >= self.graph_min_batch and len(rows[0]) <= verifier.Q:
+            predictions, target_ids, margins = verifier.verify(rows, slots, return_margins=guarded)
+            self.graph_verify_calls += 1
+            batch = len(rows)
+            self.graph_verify_batch_histogram[batch] = self.graph_verify_batch_histogram.get(batch, 0) + 1
+            self.graph_verify_wall_ms += (perf_counter() - started) * 1000
+            self.graph_verify_physical_tokens += verifier.B * verifier.Q
+            self.graph_verify_inactive_tokens += (verifier.B - len(rows)) * verifier.Q
+            return predictions, target_ids, margins, verifier.Q
+        inputs = torch.tensor(rows, dtype=torch.long, device=self.device)
+        logits = self._forward(inputs, slots)
+        assert logits.shape[:2] == inputs.shape, "Verification requires every query logit"
+        predictions = logits.argmax(dim=-1)
+        margins = top_two_margin(logits).tolist() if guarded else None
+        target_ids = predictions.tolist()
+        self.eager_verify_calls += 1
+        batch = len(rows)
+        self.eager_verify_batch_histogram[batch] = self.eager_verify_batch_histogram.get(batch, 0) + 1
+        self.eager_verify_wall_ms += (perf_counter() - started) * 1000
+        return predictions, target_ids, margins, len(rows[0])
+
+    @torch.inference_mode()
+    def verify_batch(self, requests, proposals, *, on_group=None):
         """Verify a rectangular batch of linear drafts in one target forward.
 
         The cache already contains prompt + committed output except last_token.
         Each row is [last_token, *draft, *right_padding]. Causal attention
         makes padding invisible to earlier valid positions. All rows roll back
         to their own committed length before returning host-ready token IDs.
-        The caller must commit each returned group exactly once.
+        When on_group is supplied, each group is delivered exactly once as
+        soon as finalized; the return value remains in original row order.
         """
         if len(requests) != len(proposals):
             raise ValueError("One proposal sequence is required per request")
@@ -383,42 +465,100 @@ class StaticModelExecutor:
 
         max_k = max(map(len, drafts))
         if max_k == 0:
-            # Virtual dispatch to SimpleLeanExecutor preserves its Q=1 graph.
-            return [[t] for t in self.decode_batch(requests)]
+            groups = [[t] for t in self.decode_batch(requests)]
+            if on_group is not None:
+                for req, group in zip(requests, groups, strict=True):
+                    on_group(req, group)
+            return groups
 
-        q_len = max_k + 1
-        assert all(old + q_len <= self.cache.max_seq_len for old in old_lengths)
-        # Token 0 is a valid dummy ID, including for models where EOS is special.
-        # Only logits at positions <= each row's actual K are ever consumed.
+        logical_q = max_k + 1
+        assert all(old + logical_q <= self.cache.max_seq_len for old in old_lengths)
         rows = [[req.output_ids[-1], *draft, *([0] * (max_k - len(draft)))]
                 for req, draft in zip(requests, drafts, strict=True)]
-        inputs = torch.tensor(rows, dtype=torch.long, device=self.device)
-        logits = self._forward(inputs, slots)
-        assert logits.shape[:2] == inputs.shape, "Verification requires every query logit"
-        predictions = logits.argmax(dim=-1)
-        margins = top_two_margin(logits).tolist() if self.logit_margin is not None else None
-        del logits
-        # Single device-to-host transfer; argmax chooses the first (lowest) ID on ties.
-        target_ids = predictions.tolist()
-
-        groups = []
+        predictions, target_ids, margins, q_len = self._verify_forward(
+            rows, slots, guarded=self._guard_enabled('padded-verify'))
+        candidates = [greedy_commit(draft, target) for draft, target in zip(drafts, target_ids, strict=True)]
+        risky = [i for i, (group, _) in enumerate(candidates)
+                 if margins is not None and needs_serial_check(margins[i], len(group), self.logit_margin)]
+        risky_set = set(risky)
+        groups = [None] * len(requests)
         accepted_total = 0
-        for i, (req, draft, old, target) in enumerate(zip(requests, drafts, old_lengths, target_ids, strict=True)):
-            committed, accepted = greedy_commit(draft, target)
-            corrected = (self._maybe_serial_recheck(req, draft, committed, margins[i], source='padded-verify')
-                         if margins is not None else None)
-            if corrected is not None:
-                committed, accepted = corrected
+
+        def finalize(i, corrected=None):
+            nonlocal accepted_total
+            req, old = requests[i], old_lengths[i]
+            committed, accepted = candidates[i] if corrected is None else corrected
+            assert groups[i] is None
             assert 1 <= len(committed) <= min(8, req.remaining_output)
-            # Keep old prefix, last input token and accepted drafts. The last
-            # newly emitted (correction/bonus) token is *not* written to KV yet.
             if corrected is None:
-                self.cache.rollback(req.kv_slot_id, old + len(committed))
+                self.cache.rollback(slots[i], old + len(committed))
                 req.last_token = predictions[i:i+1, accepted:accepted+1]
+                req.speculative_kv = True
             else:
-                assert self.cache.get_seq_length(req.kv_slot_id) == old + len(committed)
-            groups.append(committed)
+                assert self.cache.get_seq_length(slots[i]) == old + len(committed)
+            groups[i] = committed
             accepted_total += accepted
+            if on_group is not None:
+                # May finish/release the slot. Never touch req's cache after this.
+                on_group(req, committed)
+
+        def fast(i):
+            req, draft = requests[i], drafts[i]
+            committed, _ = candidates[i]
+            corrected = None
+            if margins is not None:
+                corrected = self._maybe_serial_recheck(req, draft, committed, margins[i], source='padded-verify')
+            finalize(i, corrected)
+
+        # The scheduler's early callback exposes confident rows before any
+        # extra GPU work. The legacy (no callback) path retains its old order.
+        if on_group is not None:
+            for i in range(len(requests)):
+                if i not in risky_set:
+                    fast(i)
+                    if risky:
+                        self.early_emit_groups += 1
+                        self.early_emit_tokens += len(groups[i])
+
+        q1_results = {}
+        if risky and self.guard_fallback == 'q1-serial':
+            for i in risky:
+                self.cache.rollback(slots[i], old_lengths[i])
+            started = perf_counter()
+            ids, gaps = self._raw_q1_recheck([requests[i] for i in risky])
+            self.q1_recheck_wall_ms += (perf_counter() - started) * 1000
+            self.q1_recheck_calls += 1
+            self.q1_recheck_rows += len(risky)
+            q1_results = dict(zip(risky, zip(ids, gaps, strict=True), strict=True))
+
+        def escalates(i):
+            token, gap = q1_results[i]
+            return not q1_resolves(candidates[i][0][0], token, gap, self.logit_margin)
+
+        pending = [i for i, group in enumerate(groups) if group is None]
+        if on_group is not None:
+            # All Stage A-resolved rows are host-ready before the first Stage B.
+            pending.sort(key=lambda i: i not in q1_results or escalates(i))
+        for i in pending:
+            if i not in q1_results:
+                fast(i)
+                continue
+            req, draft = requests[i], drafts[i]
+            committed, _ = candidates[i]
+            token, gap = q1_results[i]
+            self.guard_checked_rows['padded-verify'] += 1
+            self.q1_recheck_changed_first += int(token != committed[0])
+            serial_checked = escalates(i)
+            if serial_checked:
+                self.q1_recheck_escalated_rows += 1
+                corrected = self._run_serial_recheck(req, [], [token], [gap], source='padded-verify')
+            else:
+                self.q1_recheck_resolved_rows += 1
+                corrected = ([token], 0)
+            self._trace_decision(req, draft, committed, margins[i], corrected[0],
+                                 source='padded-verify', serial_checked=serial_checked,
+                                 q1={'token': token, 'margin': gap if math.isfinite(gap) else str(gap)})
+            finalize(i, corrected)
 
         b = len(requests)
         proposed_total = sum(map(len, drafts))
@@ -427,12 +567,13 @@ class StaticModelExecutor:
         self.decode_tokens += committed_total
         self.decode_batch_histogram[b] = self.decode_batch_histogram.get(b, 0) + 1
         self.verify_calls += 1
-        self.verify_q_histogram[q_len] = self.verify_q_histogram.get(q_len, 0) + 1
+        self.verify_q_histogram[logical_q] = self.verify_q_histogram.get(logical_q, 0) + 1
+        self.verify_physical_q_histogram[q_len] = self.verify_physical_q_histogram.get(q_len, 0) + 1
         self.verify_input_tokens += b * q_len
         self.verify_proposed_tokens += proposed_total
         self.verify_accepted_tokens += accepted_total
         self.verify_committed_tokens += committed_total
-        self.verify_padding_tokens += b * max_k - proposed_total
+        self.verify_padding_tokens += b * (q_len - 1) - proposed_total
         self.verify_rolled_back_positions += b * q_len - committed_total
         return groups
 
@@ -459,6 +600,17 @@ class StaticModelExecutor:
                 dict(self.decode_batch_histogram),
 
             "verify_calls": self.verify_calls,
+            "graph_verify_calls": self.graph_verify_calls,
+            "eager_verify_calls": self.eager_verify_calls,
+            "graph_verify_batch_histogram": dict(self.graph_verify_batch_histogram),
+            "eager_verify_batch_histogram": dict(self.eager_verify_batch_histogram),
+            "graph_verify_wall_ms": self.graph_verify_wall_ms,
+            "eager_verify_wall_ms": self.eager_verify_wall_ms,
+            "graph_verify_physical_tokens": self.graph_verify_physical_tokens,
+            "graph_verify_inactive_tokens": self.graph_verify_inactive_tokens,
+            "verify_physical_q_histogram": dict(self.verify_physical_q_histogram),
+            "early_emit_groups": self.early_emit_groups,
+            "early_emit_tokens": self.early_emit_tokens,
             "verify_q_histogram": dict(self.verify_q_histogram),
             "verify_input_tokens": self.verify_input_tokens,
             "verify_proposed_tokens": self.verify_proposed_tokens,
@@ -467,9 +619,20 @@ class StaticModelExecutor:
             "verify_padding_tokens": self.verify_padding_tokens,
             "verify_rolled_back_positions": self.verify_rolled_back_positions,
             "draft_acceptance_rate": self.verify_accepted_tokens / max(1, self.verify_proposed_tokens),
-            "decode_tokens_per_target_forward": self.decode_tokens / max(1, self.decode_calls + self.serial_target_calls),
+            "decode_tokens_per_target_forward": self.decode_tokens / max(1, self.decode_calls + self.q1_recheck_calls + self.serial_target_calls),
             "fast_decode_tokens_per_forward": self.decode_tokens / max(1, self.decode_calls),
             "logit_margin": self.logit_margin,
+            "guard_scope": self.guard_scope,
+            "guard_fallback": self.guard_fallback,
+            "guard_checked_rows": dict(self.guard_checked_rows),
+            "serial_guard_sources": dict(self.serial_guard_sources),
+            "q1_recheck_calls": self.q1_recheck_calls,
+            "q1_recheck_rows": self.q1_recheck_rows,
+            "q1_recheck_resolved_rows": self.q1_recheck_resolved_rows,
+            "q1_recheck_escalated_rows": self.q1_recheck_escalated_rows,
+            "q1_recheck_changed_first": self.q1_recheck_changed_first,
+            "q1_recheck_wall_ms": self.q1_recheck_wall_ms,
+            "serial_recheck_wall_ms": self.serial_recheck_wall_ms,
             "serial_recheck_rows": self.serial_recheck_rows,
             "serial_changed_groups": self.serial_changed_groups,
             "serial_target_calls": self.serial_target_calls,
@@ -477,7 +640,7 @@ class StaticModelExecutor:
             "serial_catchup_calls": self.serial_catchup_calls,
             "serial_decode_calls": self.serial_decode_calls,
             "serial_corrections": list(self.serial_corrections),
-            "total_target_forwards": self.prefill_calls + self.decode_calls + self.serial_target_calls,
+            "total_target_forwards": self.prefill_calls + self.decode_calls + self.q1_recheck_calls + self.serial_target_calls,
 
             "static_cache_mib":
                 self.cache.allocated_mib
