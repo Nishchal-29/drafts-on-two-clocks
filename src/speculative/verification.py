@@ -39,3 +39,12 @@ def needs_serial_check(margins, committed_count, threshold):
         raise ValueError("Missing logit margins for committed positions")
     return any(not math.isfinite(m) or m <= threshold
                for m in margins[:committed_count])
+
+
+def q1_resolves(fast_first, q1_token, q1_margin, threshold):
+    """Experimental cheap recheck: finite confident Q1 or finite agreement.
+
+    Agreement is not a proof of oracle equivalence (the prefix KV is shared).
+    Never use a non-finite margin to resolve an ambiguous decision.
+    """
+    return math.isfinite(q1_margin) and (q1_margin > threshold or q1_token == fast_first)

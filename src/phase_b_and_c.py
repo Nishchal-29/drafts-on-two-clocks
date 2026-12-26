@@ -7,18 +7,22 @@ from src.cuda_graph_decoder import CUDAGraphDecoder, get_shared_graph_runtime
 from src.prefix_cache import InReplayPrefixCache
 
 class SimpleLeanExecutor(StaticModelExecutor):
-    def __init__(self, context, *, contiguous_fast_path=False, use_cuda_graph=False):
+    def __init__(self, context, *, contiguous_fast_path=False, use_cuda_graph=False, graph_min_batch=None):
         if use_cuda_graph:
-            cache_mgr, graph_decoder = get_shared_graph_runtime(
+            runtime = get_shared_graph_runtime(
                 model=context.target,
                 max_active=context.max_active,
-                max_seq_len=840,
+                max_seq_len=848 if graph_min_batch is not None else 840,
                 dtype=next(context.target.parameters()).dtype,
                 device=context.device,
                 contiguous_fast_path=contiguous_fast_path,
+                use_verify_graph=graph_min_batch is not None,
             )
+            cache_mgr, graph_decoder = runtime[:2]
             super().__init__(context, cache_manager=cache_mgr)
             self.graph_decoder = graph_decoder
+            self.graph_verifier = runtime[2] if graph_min_batch is not None else None
+            self.graph_min_batch = graph_min_batch
         else:
             super().__init__(context)
             self.cache.contiguous_fast_path = contiguous_fast_path
@@ -69,15 +73,24 @@ class SimpleLeanExecutor(StaticModelExecutor):
         return None
 
     @torch.inference_mode()
+    def _raw_q1_recheck(self, requests):
+        if self.graph_decoder is not None:
+            return self.graph_decoder.decode_batch(requests, return_margins=True)
+        return super()._raw_q1_recheck(requests)
+
+    @torch.inference_mode()
     def decode_batch(self, requests):
         if not requests:
             return []
         if self.graph_decoder is not None:
-            if self.logit_margin is None:
+            guarded = [self._guard_enabled('graph-q1', r) for r in requests]
+            if not any(guarded):
                 token_ids = self.graph_decoder.decode_batch(requests)
             else:
                 token_ids, margins = self.graph_decoder.decode_batch(requests, return_margins=True)
                 for i, req in enumerate(requests):
+                    if not guarded[i]:
+                        continue
                     corrected = self._maybe_serial_recheck(req, [], [token_ids[i]], [margins[i]], source='graph-q1')
                     if corrected is not None:
                         token_ids[i] = corrected[0][0]
@@ -113,7 +126,7 @@ def choose_pending(waiting, slot_aware, max_bypasses=2):
 
 
 class SimplePhaseBEngine:
-    def __init__(self, context, *, lean=False, immediate=False, slot_aware=False, active_chunk=128, idle_chunk=128, prestage_prompts=False, contiguous_fast_path=False, use_cuda_graph=False, _executor=None, prefix_cache=False):
+    def __init__(self, context, *, lean=False, immediate=False, slot_aware=False, active_chunk=128, idle_chunk=128, prestage_prompts=False, contiguous_fast_path=False, use_cuda_graph=False, _executor=None, prefix_cache=False, graph_min_batch=None):
         self.max_active = context.max_active
         self.immediate = immediate
         self.slot_aware = slot_aware
@@ -129,6 +142,7 @@ class SimplePhaseBEngine:
                     context,
                     contiguous_fast_path=contiguous_fast_path,
                     use_cuda_graph=use_cuda_graph,
+                    graph_min_batch=graph_min_batch,
                 )
                 if lean
                 else StaticModelExecutor(context)
@@ -225,6 +239,28 @@ class SimplePhaseBEngine:
         for r, token in zip(decoding, tokens, strict=True):
             self.commit(r, token, emit)
 
+    def _should_defer_prefill(self, request):
+        return False
+
+    def _prefill_ready(self, r, emit):
+        """Run one ordinary prefill chunk, including prefix cache maintenance."""
+        if r.prefill_offset == 0 and self.prefix_cache is not None:
+            block_ids, matched_tokens = self.prefix_cache.match(r.prompt_ids)
+            if matched_tokens > 0:
+                self.prefix_cache.restore_to_slot(self.cache, r.kv_slot_id, block_ids)
+                r.prefill_offset = matched_tokens
+
+        has_active_streams = any(req.prefill_done for req in self.active.values())
+        chunk = self.active_chunk if has_active_streams else self.idle_chunk
+        actual = min(chunk, r.remaining_prefill)
+        self.chunk_histogram[actual] = (self.chunk_histogram.get(actual, 0) + 1)
+        token = self.executor.prefill_chunk(r, chunk)
+
+        if self.prefix_cache is not None:
+            self.prefix_cache.insert_from_slot(self.cache, r.kv_slot_id, r.prompt_ids, r.prefill_offset)
+        if token is not None:
+            self.commit(r, token, emit)
+
     def step(self, arrivals, emit):
         self.steps += 1
         self.enqueue(arrivals)
@@ -235,23 +271,8 @@ class SimplePhaseBEngine:
         if self.immediate and self.waiting:
             self.readmissions += self.admit()
         r = next((r for r in self.active.values() if not r.prefill_done), None)
-        if r is not None:
-            if r.prefill_offset == 0 and self.prefix_cache is not None:
-                block_ids, matched_tokens = self.prefix_cache.match(r.prompt_ids)
-                if matched_tokens > 0:
-                    self.prefix_cache.restore_to_slot(self.cache, r.kv_slot_id, block_ids)
-                    r.prefill_offset = matched_tokens
-
-            has_active_streams = any(req.prefill_done for req in self.active.values())
-            chunk = self.active_chunk if has_active_streams else self.idle_chunk
-            actual = min(chunk, r.remaining_prefill)
-            self.chunk_histogram[actual] = (self.chunk_histogram.get(actual, 0) + 1)
-            token = self.executor.prefill_chunk(r, chunk)
-
-            if self.prefix_cache is not None:
-                self.prefix_cache.insert_from_slot(self.cache, r.kv_slot_id, r.prompt_ids, r.prefill_offset)
-            if token is not None:
-                self.commit(r, token, emit)
+        if r is not None and not self._should_defer_prefill(r):
+            self._prefill_ready(r, emit)
 
     @property
     def has_work(self):

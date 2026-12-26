@@ -70,6 +70,134 @@ def state(executor, rid, prompt_len, output_budget=16, first=10, emitted=1):
 
 
 class TestVerifierCPU(unittest.TestCase):
+    def test_early_emission_releases_confident_slot_before_q1_and_serial(self):
+        e = SyntheticExecutor()
+        e.logit_margin, e.guard_scope, e.guard_fallback = 0.25, 'verify', 'q1-serial'
+        a = state(e, 'a', 3, first=2)
+        b = state(e, 'b', 4, output_budget=4, first=10)
+        c = state(e, 'c', 5, first=20)
+        b_slot = b.kv_slot_id
+        original, serial = e._forward, e._run_serial_recheck
+        events = []
+
+        def forward(ids, slots):
+            logits = original(ids, slots)
+            if ids.shape[1] > 1:
+                logits[0, 0, 42] = 1.125
+                logits[2, 0, 21] = 1.0
+                logits[2, 0, 44] = 0.875
+            else:
+                self.assertNotIn(b_slot, e.cache.owned_slots)
+                self.assertEqual(events, ['emit-b'])
+                events.append('q1')
+                logits[0, 0, 43] = 1.125
+            return logits
+
+        def check_serial(*args, **kwargs):
+            self.assertEqual(events, ['emit-b', 'q1', 'emit-c'])
+            events.append('serial')
+            return serial(*args, **kwargs)
+
+        def commit(r, group):
+            events.append('emit-' + r.request_id)
+            self.assertEqual(e.cache.get_seq_length(r.kv_slot_id),
+                             len(r.prompt_ids) + r.emitted_count + len(group) - 1)
+            record(r, group)
+            if r.is_finished:
+                e.cache.release(r.kv_slot_id)
+                r.kv_slot_id = -1
+                r.last_token = None
+
+        e._forward, e._run_serial_recheck = forward, check_serial
+        groups = e.verify_batch([a, b, c], [[42, 43], [11, 12], []], on_group=commit)
+        self.assertEqual(groups, [[3], [11, 12, 13], [21]])
+        self.assertEqual(events, ['emit-b', 'q1', 'emit-c', 'serial', 'emit-a'])
+        self.assertEqual(e.early_emit_groups, 1)
+        self.assertEqual(e.early_emit_tokens, 3)
+        self.assertEqual(e.q1_recheck_escalated_rows, 1)
+        self.assertEqual(e.verify_accepted_tokens, 2)
+
+    def test_verify_only_scope_skips_prefill_and_q1(self):
+        e = SyntheticExecutor()
+        e.logit_margin = float('inf')
+        e.guard_scope = 'verify'
+        r = StaticRequestState('a', 0, [1, 1, 1], 8, kv_slot_id=e.cache.allocate())
+        record(r, [e.prefill_chunk(r)])
+        record(r, e.decode_batch([r]))
+        self.assertEqual(r.output_ids, [2, 3])
+        self.assertEqual(e.serial_target_calls, 0)
+        self.assertEqual(sum(e.guard_checked_rows.values()), 0)
+
+    def test_q1_recheck_batches_risky_rows_and_discards_later_tokens(self):
+        e = SyntheticExecutor()
+        e.logit_margin, e.guard_scope, e.guard_fallback = 0.25, 'verify', 'q1-serial'
+        a = state(e, 'a', 3, first=2)
+        b = state(e, 'b', 4, first=10)
+        c = state(e, 'c', 5, first=20)
+        original = e._forward
+        calls = []
+
+        def ambiguous(input_ids, slots):
+            calls.append((list(slots), input_ids.shape[1]))
+            logits = original(input_ids, slots)
+            if input_ids.shape[1] > 1:
+                logits[0, 1, 42] = 1.125  # later risk: discard even accepted prefix
+                logits[2, 0, 42] = 1.125  # K=0 row still has Q>1 risk
+            return logits
+
+        e._forward = ambiguous
+        groups = e.verify_batch([a, b, c], [[3, 4], [11, 12], []])
+        self.assertEqual(groups, [[3], [11, 12, 13], [21]])
+        self.assertEqual(calls, [([a.kv_slot_id, b.kv_slot_id, c.kv_slot_id], 3),
+                                 ([a.kv_slot_id, c.kv_slot_id], 1)])
+        self.assertEqual([e.cache.get_seq_length(r.kv_slot_id) for r in (a, b, c)], [4, 7, 6])
+        self.assertEqual(e.q1_recheck_calls, 1)
+        self.assertEqual(e.q1_recheck_resolved_rows, 2)
+        self.assertEqual(e.serial_target_calls, 0)
+        self.assertEqual(e.verify_accepted_tokens, 2)
+        self.assertEqual(e.get_stats()['total_target_forwards'], 2)
+        self.assertFalse(a.speculative_kv)
+        self.assertTrue(b.speculative_kv)
+        self.assertFalse(c.speculative_kv)
+        for r, group in zip((a, b, c), groups):
+            record(r, group)
+        self.assertEqual(e.decode_batch([a, b, c]), [4, 14, 22])
+
+    def test_q1_low_confidence_disagreement_escalates_one_token(self):
+        e = SyntheticExecutor()
+        e.logit_margin, e.guard_scope, e.guard_fallback = 0.25, 'verify', 'q1-serial'
+        r = state(e, 'a', 3, first=2)
+        original = e._forward
+
+        def ambiguous(input_ids, slots):
+            logits = original(input_ids, slots)
+            logits[0, 0, 42 if input_ids.shape[1] > 1 else 43] = 1.125
+            return logits
+
+        e._forward = ambiguous
+        self.assertEqual(e.verify_batch([r], [[42, 43, 44]]), [[3]])
+        self.assertEqual(e.q1_recheck_escalated_rows, 1)
+        self.assertEqual(e.serial_target_calls, 2)  # prompt + one decode; no extra draft accepted
+        self.assertEqual(e.serial_changed_groups, 1)
+        self.assertEqual(e.cache.get_seq_length(r.kv_slot_id), 4)
+        self.assertEqual(r.last_token.item(), 3)
+        self.assertFalse(r.speculative_kv)
+
+    def test_verify_history_only_checks_retained_q_gt_1_kv(self):
+        e = SyntheticExecutor()
+        e.logit_margin, e.guard_scope = 0.25, 'verify-history'
+        a = state(e, 'a', 3, first=2)
+        b = state(e, 'b', 3, first=2)
+        c = state(e, 'c', 3, first=2)
+        groups = e.verify_batch([a, b], [[3, 4], []])
+        for r, group in zip((a, b), groups):
+            record(r, group)
+        self.assertTrue(a.speculative_kv)
+        self.assertTrue(b.speculative_kv)  # K=0 padding is still Q>1 KV
+        self.assertFalse(c.speculative_kv)
+        e.decode_batch([a, b, c])
+        self.assertEqual(e.guard_checked_rows['eager-q1'], 2)
+
     def test_serial_guard_rejects_false_fast_accept_and_rolls_back(self):
         e = SyntheticExecutor()
         r = state(e, 'a', 3, first=2)
@@ -184,13 +312,15 @@ class TestVerifierCPU(unittest.TestCase):
 
 
 class FakeSpecExecutor(FakeExecutor):
-    def verify_batch(self, rs, proposals):
+    def verify_batch(self, rs, proposals, *, on_group=None):
         self.calls.append(('verify', tuple(tuple(p) for p in proposals)))
         groups = []
         for r, draft in zip(rs, proposals, strict=True):
             group = [*draft, 0]  # synthetic correction; EOS-like ID is ordinary
             self.cache.lengths[r.kv_slot_id] += len(group)
             groups.append(group)
+            if on_group is not None:
+                on_group(r, group)
         return groups
 
 
@@ -200,6 +330,233 @@ def fake_engine(n=2, **options):
 
 
 class TestPhaseDScheduler(unittest.TestCase):
+    def test_d43_cooldown_skips_lookups_in_prefill_and_one_transition_step(self):
+        e = fake_engine(2, early_emit=True, prefill_aware=True, min_draft_coverage=0.35,
+                        defer_readmitted_recheck_prefill=True, trace_steps=True, temporal_mode='cooldown')
+        calls = []
+        e.proposer.propose = lambda r: calls.append(r.request_id) or [42, 43]
+        emit = lambda *args: None
+        e.step([req('a', 1, 16)], emit)
+        e.step([req('b', 300, 16)], emit)  # active prefill, first 256 tokens
+        e.step([], emit)  # active prefill, final 44 tokens
+        self.assertTrue(e.active['b'].prefill_done)
+        self.assertEqual(calls, [])
+        e.step([], emit)  # one decode-only cooldown round
+        self.assertEqual(calls, [])
+        self.assertEqual(e.gate_reason_counts, {'active_prefill': 2, 'prefill_cooldown': 1})
+        self.assertEqual(e.prefill_gated_drafts, 0)
+        self.assertEqual(e.no_draft_batches, 0)
+        self.assertEqual(e.proposal_skipped_batches, 3)
+        self.assertEqual(e.proposal_skipped_rows, 4)
+        e.step([], emit)
+        self.assertEqual(calls, ['a', 'b'])
+        self.assertEqual(e.speculative_batches, 1)
+        self.assertEqual(e.proposal_lookup_batches, 1)
+        self.assertEqual(e.proposed_before_gate, 4)
+        self.assertEqual(e.prefill_deferred_steps, 0)
+
+    def test_d43_latency_gate_uses_actual_early_emission_age_and_stage_a_cost(self):
+        now = [1.0]
+        e = fake_engine(2, early_emit=True, prefill_aware=True, min_draft_coverage=0.35,
+                        defer_readmitted_recheck_prefill=True, trace_steps=True,
+                        temporal_mode='latency-aware', _clock=lambda: now[0])
+        lookups, emitted = [], []
+        e.proposer.propose = lambda r: lookups.append(r.request_id) or [42, 43]
+        def emit(rid, tok):
+            emitted.append((rid, tok, now[0] * 1000.0, e.last_emit_ms.get(rid)))
+        e.step([req('a', 1, 16), req('b', 1, 16)], emit)
+        self.assertEqual(e.last_emit_ms, {})  # no decode yet
+        e.step([], emit)  # a decodes while b finishes prefill
+        self.assertIn('a', e.last_emit_ms)
+        self.assertNotIn('b', e.last_emit_ms)
+        e.step([], emit)  # both decode during transition cooldown
+        self.assertEqual(lookups, [])
+        self.assertEqual(e.last_emit_ms, {'a': 1000.0, 'b': 1000.0})
+        self.assertEqual(e.latency_estimate.predicted_gap(0), 85.)
+
+        # Simulate early emission, then a real Stage A pass for another row.
+        e.executor.eager_verify_wall_ms = 0.
+        e.executor.q1_recheck_wall_ms = 0.
+        e.executor.q1_recheck_calls = 0
+        def verify(rs, proposals, *, on_group):
+            now[0] += 0.050
+            e.executor.eager_verify_wall_ms += 50.
+            a, b = rs
+            e.cache.lengths[a.kv_slot_id] += 3
+            on_group(a, [42, 43, 0])
+            now[0] += 0.035
+            e.executor.q1_recheck_wall_ms += 35.
+            e.executor.q1_recheck_calls += 1
+            e.cache.lengths[b.kv_slot_id] += 1
+            on_group(b, [0])
+        e.executor.verify_batch = verify
+        e.step([], emit)
+        self.assertEqual(lookups, ['a', 'b'])
+        self.assertEqual(e.speculative_batches, 1)
+        self.assertAlmostEqual(e.last_emit_ms['b'] - e.last_emit_ms['a'], 35.)
+        self.assertEqual(e.latency_estimate.recheck_samples, 1)
+        for rid, tok, callback_ms, tracked_ms in emitted[-4:]:
+            self.assertEqual(callback_ms, tracked_ms)
+
+        e.step([], emit)  # a's early emission is now too old for 85ms reserve
+        self.assertEqual(e.gate_reason_counts['latency_budget'], 1)
+        self.assertEqual(lookups, ['a', 'b'])
+        self.assertEqual(e.latency_gate_checks, 2)
+        self.assertEqual(e.latency_estimate.verify_samples, 1)
+        self.assertEqual(e.last_emit_ms['a'], e.last_emit_ms['b'])
+
+        # Finished rows must be removed, and new engines inherit no samples.
+        e.proposer.propose = lambda r: []
+        while e.has_work:
+            e.step([], emit)
+        self.assertEqual(e.last_emit_ms, {})
+        fresh = fake_engine(1, temporal_mode='latency-aware')
+        self.assertEqual(fresh.last_emit_ms, {})
+        self.assertEqual(fresh.latency_estimate.verify_samples, 0)
+
+    def test_d43_cooldown_does_not_gate_on_waiting_queue(self):
+        e = fake_engine(1, early_emit=True, prefill_aware=True, min_draft_coverage=0.35,
+                        temporal_mode='cooldown', defer_readmitted_recheck_prefill=True)
+        e.proposer.propose = lambda r: [42, 43]
+        emit = lambda *args: None
+        e.step([req('a', 1, 5), req('b', 600, 1)], emit)
+        e.step([], emit)  # initial cooldown
+        self.assertEqual(e.gate_reason_counts['prefill_cooldown'], 1)
+        self.assertEqual(len(e.waiting), 1)
+        e.step([], emit)  # speculates and finishes a despite waiting b
+        self.assertEqual(e.speculative_while_waiting_batches, 1)
+        self.assertEqual(e.readmissions, 1)
+        self.assertEqual(e.active['b'].prefill_offset, 512)
+
+    def test_d4_active_prefill_blocks_verification_until_prefill_finishes(self):
+        e = fake_engine(2, early_emit=True, prefill_aware=True, min_draft_coverage=0.35,
+                        defer_readmitted_recheck_prefill=True, trace_steps=True)
+        emit = lambda *args: None
+        e.step([req('a', 1, 16)], emit)
+        e.proposer.propose = lambda r: [42, 43]
+        # b arrives with a free slot: it is admitted before the decode decision.
+        e.step([req('b', 300, 16)], emit)
+        self.assertEqual(e.active['b'].prefill_offset, 256)
+        self.assertEqual(e.gate_reason_counts['active_prefill'], 1)
+        self.assertEqual(e.speculative_batches, 0)
+        e.step([], emit)
+        self.assertTrue(e.active['b'].prefill_done)
+        self.assertEqual(e.gate_reason_counts['active_prefill'], 2)
+        self.assertEqual(e.prefill_gated_drafts, 4)
+        e.step([], emit)
+        self.assertEqual(e.speculative_batches, 1)
+        self.assertEqual(e.speculative_with_active_prefill_batches, 0)
+        self.assertIsNotNone(e.get_stats()['worst_step_trace'])
+
+    def test_d4_waiting_queue_alone_does_not_block_speculation(self):
+        e = fake_engine(1, early_emit=True, prefill_aware=True, min_draft_coverage=0.35,
+                        defer_readmitted_recheck_prefill=True)
+        out = []
+        emit = lambda r, t: out.append((r, t))
+        e.step([req('a', 1, 4), req('b', 600, 1)], emit)
+        self.assertEqual(len(e.waiting), 1)
+        e.proposer.propose = lambda r: [42, 43]
+        e.step([], emit)
+        self.assertEqual(e.speculative_while_waiting_batches, 1)
+        self.assertEqual(e.readmissions, 1)
+        # No numerical recheck: readmit and immediately prefill as before.
+        self.assertEqual(e.active['b'].prefill_offset, 512)
+        self.assertEqual(e.prefill_deferred_steps, 0)
+        self.assertEqual(out, [('a', 0), ('a', 42), ('a', 43), ('a', 0)])
+
+    def test_d4_rechecked_readmission_skips_only_new_first_prefill(self):
+        for counter in ('q1_recheck_calls', 'serial_target_calls'):
+            with self.subTest(counter=counter):
+                e = fake_engine(2, early_emit=True, prefill_aware=True, min_draft_coverage=0.35,
+                                defer_readmitted_recheck_prefill=True, trace_steps=True)
+                out = []
+                emit = lambda r, t: out.append((r, t))
+                e.step([req('a', 1, 5), req('b', 1, 16), req('c', 600, 1)], emit)
+                e.proposer.propose = lambda r: [42, 43]
+                e.step([], emit)  # active prefill blocks speculation; b prefills.
+                setattr(e.executor, counter, 0)
+
+                def verify(rs, proposals, *, on_group=None):
+                    setattr(e.executor, counter, getattr(e.executor, counter) + 1)
+                    groups = []
+                    for r, draft in zip(rs, proposals):
+                        # a confidently completes, b is ambiguous and makes a
+                        # one-token Stage A/B commit. No extra output is hidden.
+                        group = [*draft, 0] if r.request_id == 'a' else [0]
+                        e.cache.lengths[r.kv_slot_id] += len(group)
+                        groups.append(group)
+                        on_group(r, group)
+                    return groups
+
+                e.executor.verify_batch = verify
+                e.step([], emit)
+                self.assertEqual(e.active['c'].prefill_offset, 0)
+                self.assertEqual(e.readmit_recheck_deferred_steps, 1)
+                self.assertEqual(e.prefill_deferred_steps, 1)
+                self.assertEqual(e.recheck_prefill_same_step, 0)
+                e.step([], emit)  # c is active now, gating speculation.
+                self.assertEqual(e.active['c'].prefill_offset, 256)
+                self.assertEqual(e.prefill_deferred_steps, 1)
+                self.assertEqual(e.prefill_forced_after_defer, 0)
+                self.assertEqual(e.speculative_batches, 1)
+
+    def test_d4_cleanup_recheck_does_not_defer_existing_prefill(self):
+        e = fake_engine(2, early_emit=True, defer_readmitted_recheck_prefill=True)
+        emit = lambda *args: None
+        e.step([req('a', 1, 16), req('b', 600, 1)], emit)
+        e.proposer.propose = lambda r: [42, 43]
+        original = e.executor.verify_batch
+        e.executor.q1_recheck_calls = 0
+        def recheck(rs, proposals, **kwargs):
+            e.executor.q1_recheck_calls += 1
+            return original(rs, proposals, **kwargs)
+        e.executor.verify_batch = recheck
+        e.step([], emit)
+        self.assertEqual(e.active['b'].prefill_offset, 256)
+        self.assertEqual(e.prefill_deferred_steps, 0)
+        self.assertEqual(e.recheck_prefill_same_step, 1)
+
+    def test_d4_coverage_gate_is_normalized_by_decoding_batch(self):
+        e = fake_engine(4, early_emit=True, prefill_aware=True, min_draft_coverage=0.35)
+        emit = lambda *args: None
+        e.proposer.propose = lambda r: []
+        e.step([req(str(i), 1, 16) for i in range(4)], emit)
+        for _ in range(3):
+            e.step([], emit)
+        e.proposer.propose = lambda r: [42, 43] if r.request_id == '0' else []
+        e.step([], emit)
+        self.assertEqual(e.gate_reason_counts['low_coverage'], 1)
+        self.assertEqual(e.coverage_gated_drafts, 2)
+        e.proposer.propose = lambda r: [42, 43] if r.request_id in ('0', '1') else []
+        e.step([], emit)
+        self.assertEqual(e.speculative_batches, 1)
+
+    def test_recheck_defers_only_one_prefill_and_callback_commits_once(self):
+        e = fake_engine(2, early_emit=True, defer_recheck_prefill=True)
+        out = []
+        emit = lambda r, t: out.append((r, t))
+        e.step([req('a', 1, 16), req('b', 600, 1)], emit)
+        e.proposer.propose = lambda r: [42, 43]
+        original = e.executor.verify_batch
+        e.executor.q1_recheck_calls = 0
+
+        def recheck(rs, proposals, **kwargs):
+            e.executor.q1_recheck_calls += 1
+            return original(rs, proposals, **kwargs)
+
+        e.executor.verify_batch = recheck
+        e.step([], emit)
+        self.assertEqual(e.active['b'].prefill_offset, 0)
+        self.assertEqual(e.prefill_deferred_steps, 1)
+        self.assertEqual(e.active['a'].emitted_count, 4)
+        e.step([], emit)
+        self.assertEqual(e.active['b'].prefill_offset, 256)
+        self.assertEqual(e.prefill_forced_after_defer, 1)
+        e.proposer.propose = lambda r: []
+        e.step([], emit)
+        self.assertEqual(e.active['b'].prefill_offset, 512)
+        self.assertEqual(e.prefill_deferred_steps, 1)
+
     def test_no_match_and_min_batch_gate_use_normal_decoder(self):
         e = fake_engine()
         out = []
@@ -285,6 +642,74 @@ class TestQwenVerifierT4(unittest.TestCase):
             if r.is_finished:
                 e.cache.release(r.kv_slot_id)
 
+    def test_fixed_q5_graph_mixed_drafts_slot_holes_and_q1_fallback(self):
+        from src.cuda_graph_decoder import clear_shared_graph_runtimes
+        clear_shared_graph_runtimes(self.ctx.target)
+        e = SimpleLeanExecutor(self.ctx, contiguous_fast_path=True, use_cuda_graph=True, graph_min_batch=1)
+        e.logit_margin, e.guard_scope, e.guard_fallback = 0.125, 'verify', 'q1-serial'
+        rs = []
+        try:
+            for i in (1, 3, 6, 7):
+                r = StaticRequestState(str(i), 0, self.prompts[i], self.budgets[i], kv_slot_id=e.cache.allocate())
+                while not r.prefill_done:
+                    first = e.prefill_chunk(r, 128)
+                self.assertEqual(first, self.refs[i][0])
+                record(r, [first])
+                rs.append(r)
+            self.assertEqual(e.cache.max_seq_len, 848)
+            self.assertIs(e.graph_verifier.cache, e.graph_decoder.cache)
+            self.assertEqual(e.graph_verifier.dummy_start, 843)
+            proposals = [self.refs[1][1:3], [], self.refs[6][1:2], self.refs[7][1:5]]
+            # Includes a final one-token row (slot 1), four-token draft, and mixed
+            # sequence lengths. Early callbacks release a finished row.
+            callback_ids = []
+            def commit(r, group):
+                self._check_groups(e, [r], [group])
+                callback_ids.append(r.request_id)
+            e.verify_batch(rs, proposals, on_group=commit)
+            self.assertCountEqual(callback_ids, [r.request_id for r in rs])
+            self.assertEqual(e.graph_verify_calls, 1)
+            self.assertEqual(e.verify_physical_q_histogram, {5: 1})
+            self.assertEqual(e.graph_verify_inactive_tokens, 20)
+            active = [r for r in rs if not r.is_finished]
+            active.reverse()
+            e.verify_batch(active, [[] for _ in active], on_group=commit)
+            self.assertEqual(e.graph_decode_calls, 1)
+            active = [r for r in active if not r.is_finished]
+            # Force another Q=5 launch when logical Q=2, with noncontiguous slots.
+            proposals = [self.refs[int(r.request_id)][r.emitted_count:r.emitted_count+1]
+                         if r.remaining_output > 1 else [] for r in active]
+            if any(proposals):
+                e.verify_batch(active, proposals, on_group=commit)
+                self.assertEqual(e.graph_verify_calls, 2)
+                self.assertEqual(e.verify_physical_q_histogram, {5: 2})
+                self.assertIn(2, e.verify_q_histogram)
+            # Physical boundary probe: synthetic KV prefix of length 831,
+            # representing the maximum legal prompt + committed history.
+            # No oracle assertion here; check write positions and isolation.
+            e.cache.reset(zero_buffers=True)
+            slot = e.cache.allocate()
+            for offset in range(0, 831, 128):
+                count = min(128, 831 - offset)
+                e._forward(torch.full((1, count), 17, dtype=torch.long, device=e.device), [slot])
+            prefix = e.cache.k_cache[0, slot, :, :831, :].clone()
+            # Below crossover uses eager at the actual logical Q.
+            e.graph_min_batch = 8
+            _, _, _, q = e._verify_forward([[17, 18]], [slot], guarded=True)
+            self.assertEqual(q, 2)
+            self.assertEqual(e.eager_verify_calls, 1)
+            e.cache.rollback(slot, 831)
+            e.graph_verifier.verify([[17, 18]], [slot])
+            self.assertEqual(e.graph_verifier.static_pos_ids[slot].tolist(), list(range(831, 836)))
+            self.assertEqual(e.graph_verifier.static_pos_ids[1].tolist(), list(range(843, 848)))
+            self.assertEqual(e.cache.seq_lens, [836] + [0]*7)
+            self.assertTrue(torch.equal(prefix, e.cache.k_cache[0, slot, :, :831, :]))
+            e.cache.rollback(slot, 832)
+            self.assertEqual(e.cache.get_seq_length(slot), 832)
+        finally:
+            del e
+            clear_shared_graph_runtimes(self.ctx.target)
+
     def test_all_q_shapes_mixed_lengths_then_graph_and_noncontiguous(self):
         # Oracle-derived proposals are intentionally used ONLY in this unit
         # test, to exercise exact acceptance/rejection paths. Timed engines
@@ -347,6 +772,29 @@ class TestQwenVerifierT4(unittest.TestCase):
         self.assertEqual(e.serial_target_calls, 7)  # three prefills, three verify steps, one graph recheck
         self.assertEqual(r.reference_count, r.emitted_count)
         e.cache.release(r.kv_slot_id)
+
+    def test_two_stage_guard_uses_existing_graph_and_one_commit(self):
+        e = SimpleLeanExecutor(self.ctx, contiguous_fast_path=True, use_cuda_graph=True)
+        e.logit_margin, e.guard_scope, e.guard_fallback = float('inf'), 'verify', 'q1-serial'
+        rs = []
+        for i in (1, 6):
+            r = StaticRequestState(str(i), 0, self.prompts[i], self.budgets[i], kv_slot_id=e.cache.allocate())
+            while not r.prefill_done:
+                first = e.prefill_chunk(r, 128)
+            self.assertEqual(first, self.refs[i][0])
+            record(r, [first])
+            rs.append(r)
+        groups = e.verify_batch(rs, [self.refs[1][1:3], []])
+        self.assertEqual(list(map(len, groups)), [1, 1])
+        self._check_groups(e, rs, groups)
+        self.assertEqual(e.q1_recheck_calls, 1)
+        self.assertEqual(e.q1_recheck_rows, 2)
+        self.assertEqual(e.graph_decode_calls, 0)  # extra replay counted separately
+        self._check_groups(e, rs, [[t] for t in e.decode_batch(rs)])
+        self.assertEqual(e.guard_checked_rows['graph-q1'], 0)
+        self.assertEqual(e.guard_checked_rows['prefill'], 0)
+        for r in rs:
+            e.cache.release(r.kv_slot_id)
 
 
 if __name__ == '__main__':
