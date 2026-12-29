@@ -1,0 +1,6 @@
+# Preserve byte-exact release and historical evidence fingerprints.
+*.py -text
+*.json -text
+*.ipynb -text
+*.txt -text
+*.zip binary

@@ -1,0 +1,225 @@
+{
+  "environment": {
+    "gpu": "Tesla T4",
+    "torch": "2.12.0+cu126",
+    "transformers": "5.15.1",
+    "target_revision": "8faed761d45a263340a0528343f099c05c9a4323"
+  },
+  "variant": "phase-d43-cooldown",
+  "base": "phase-d43-cooldown",
+  "repeats": 7,
+  "weight_storage": null,
+  "rows": [
+    {
+      "variant": "phase-d43-cooldown",
+      "operation": "q1_graph",
+      "batch": 4,
+      "context": 512,
+      "query": 1,
+      "wall_ms": 31.17704099997809,
+      "cuda_ms": 31.169696807861328,
+      "wall_samples_ms": [
+        31.09818699999778,
+        31.313133000026028,
+        31.233969000027173,
+        31.17704099997809,
+        31.07066500001565,
+        31.061252999961653,
+        31.20599700002913
+      ],
+      "cuda_samples_ms": [
+        31.087520599365234,
+        31.303104400634766,
+        31.226112365722656,
+        31.169696807861328,
+        31.06287956237793,
+        31.053600311279297,
+        31.1997127532959
+      ],
+      "peak_allocated_mib": 3660.01318359375,
+      "raw_predictions": [
+        1493,
+        8388,
+        39074,
+        624
+      ],
+      "repeat_predictions_agree": true
+    },
+    {
+      "variant": "phase-d43-cooldown",
+      "operation": "q1_eager_diagnostic",
+      "batch": 4,
+      "context": 512,
+      "query": 1,
+      "wall_ms": 34.18410500000846,
+      "cuda_ms": 34.17683029174805,
+      "wall_samples_ms": [
+        33.222337000040625,
+        32.7028180000184,
+        32.624894000036875,
+        37.404700000024604,
+        44.19163399995796,
+        39.14378199999646,
+        34.18410500000846
+      ],
+      "cuda_samples_ms": [
+        33.21833419799805,
+        32.69804763793945,
+        32.619102478027344,
+        37.39775848388672,
+        44.17772674560547,
+        39.137569427490234,
+        34.17683029174805
+      ],
+      "peak_allocated_mib": 3672.10205078125,
+      "raw_predictions": [
+        1493,
+        8388,
+        39074,
+        624
+      ],
+      "repeat_predictions_agree": true
+    },
+    {
+      "variant": "phase-d43-cooldown",
+      "operation": "intermediate_prefill",
+      "batch": 1,
+      "context": 128,
+      "query": 256,
+      "wall_ms": 42.16464299997824,
+      "cuda_ms": 42.1583366394043,
+      "wall_samples_ms": [
+        42.31584900003327,
+        42.16464299997824,
+        42.10247399998934,
+        42.550219000020206,
+        46.08895299998039,
+        40.05675899998096,
+        41.54735899999196
+      ],
+      "cuda_samples_ms": [
+        42.3059196472168,
+        42.1583366394043,
+        42.09503936767578,
+        42.54003143310547,
+        46.079742431640625,
+        40.04633712768555,
+        41.53839874267578
+      ],
+      "peak_allocated_mib": 3676.35791015625,
+      "raw_predictions": null,
+      "repeat_predictions_agree": true
+    },
+    {
+      "variant": "phase-d43-cooldown",
+      "operation": "final_prefill",
+      "batch": 1,
+      "context": 128,
+      "query": 256,
+      "wall_ms": 57.0430129999977,
+      "cuda_ms": 57.03247833251953,
+      "wall_samples_ms": [
+        59.49670600000445,
+        60.87935400000788,
+        55.210735999992266,
+        55.47209799999564,
+        58.49184599998125,
+        57.0430129999977,
+        55.31656599998769
+      ],
+      "cuda_samples_ms": [
+        59.484256744384766,
+        60.871456146240234,
+        55.201438903808594,
+        55.465118408203125,
+        58.48444747924805,
+        57.03247833251953,
+        55.306175231933594
+      ],
+      "peak_allocated_mib": 3735.044921875,
+      "raw_predictions": 4418,
+      "repeat_predictions_agree": true
+    },
+    {
+      "variant": "phase-d43-cooldown",
+      "operation": "prefix_insert",
+      "batch": 1,
+      "context": 0,
+      "query": 256,
+      "wall_ms": 1.2644739999814192,
+      "cuda_ms": 1.2523200511932373,
+      "wall_samples_ms": [
+        1.2644739999814192,
+        1.2697270000217031,
+        1.3028010000084578,
+        1.3291590000221731,
+        1.2003690000028655,
+        1.201680999997734,
+        1.2020770000162884
+      ],
+      "cuda_samples_ms": [
+        1.2523200511932373,
+        1.2590399980545044,
+        1.2931519746780396,
+        1.3202240467071533,
+        1.1913599967956543,
+        1.193503975868225,
+        1.1940799951553345
+      ],
+      "peak_allocated_mib": 3660.0107421875,
+      "raw_predictions": 16,
+      "repeat_predictions_agree": true
+    }
+  ],
+  "attribution": {
+    "q1_eager_diagnostic": {
+      "category_self_device_ms": {
+        "other": 2.4671209999999872,
+        "selected_elementwise": 1.9047320000000376,
+        "qkv_projection": 1.1915230000000065,
+        "sdpa": 2.283306999999985,
+        "other_linear": 3.9550240000000407,
+        "gate_up_projection": 6.573693000000016,
+        "lm_head": 1.9348099999999977
+      },
+      "rope_application_instrumented": true,
+      "note": "Eager operation; self-device times do not include host gaps or CUDA Graph internals."
+    },
+    "intermediate_prefill": {
+      "category_self_device_ms": {
+        "other": 1.0445910000000382,
+        "selected_elementwise": 6.4665429999999455,
+        "qkv_projection": 2.8003900000000903,
+        "sdpa": 2.422099999999985,
+        "other_linear": 8.21836599999998,
+        "gate_up_projection": 11.477787000000028
+      },
+      "rope_application_instrumented": true,
+      "note": "Eager operation; self-device times do not include host gaps or CUDA Graph internals."
+    },
+    "final_prefill": {
+      "category_self_device_ms": {
+        "other": 1.0096500000000606,
+        "selected_elementwise": 6.242273000000096,
+        "qkv_projection": 2.6523949999999368,
+        "sdpa": 2.2669570000000143,
+        "other_linear": 8.038178000000018,
+        "gate_up_projection": 11.200513999999929,
+        "lm_head": 3.0982110000000103
+      },
+      "rope_application_instrumented": true,
+      "note": "Eager operation; self-device times do not include host gaps or CUDA Graph internals."
+    }
+  },
+  "complete": true,
+  "elementwise_gate": {
+    "threshold": 0.15,
+    "eager_prefill_only_fraction_of_mixed_wall": {
+      "intermediate_prefill": 0.0866757272235536,
+      "final_prefill": 0.06975812623164399
+    },
+    "attribution_available": true,
+    "pursue": false,
+    "note": "Conservative screening estimate, not a full graph kernel attribution."
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "status": "passed",
+  "base": "phase-d43-cooldown",
+  "selected": "phase-d43-cooldown",
+  "inputs_sha256": "ea026d4ba29da159beeea26b19eca70e92e01fba326f3819cf36811033354f25",
+  "canary_sha256": "76c633131688308f5fd94e00d63843b8524ed2d2383034ed15b3ab1df05a5739",
+  "evidence": {
+    "results/phase_f2_microbench.json": "18bbe146ef25f33a45165bc93642957d41ef7dd3d180780144927bedb39b2f7d"
+  }
+}

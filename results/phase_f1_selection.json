@@ -1,0 +1,11 @@
+{
+  "status": "passed",
+  "base": "phase-d43-cooldown",
+  "inputs_sha256": "ea026d4ba29da159beeea26b19eca70e92e01fba326f3819cf36811033354f25",
+  "canary_sha256": "76c633131688308f5fd94e00d63843b8524ed2d2383034ed15b3ab1df05a5739",
+  "evidence": {
+    "results/phase_f1_gate.json": "fd0fa73e212e1dd1ee419f955eda1bcbc6df45b92778253f3d3b962c43b34961",
+    "results/phase_f1_bench.json": "b6200dd3e76fce3f6a2251c003137b1a97ca9174a873f127c70980a494d57300",
+    "results/phase_f1_stress.json": "458f264cd66bb76c7b9879d86578f29aecc9bc52b9f04c3ff9dd8c2ab297b6ab"
+  }
+}
