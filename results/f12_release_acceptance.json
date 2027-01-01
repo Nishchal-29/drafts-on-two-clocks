@@ -1,0 +1,268 @@
+{
+  "schema": "f12-explicit-historical-ttft-review-v1",
+  "created_utc": "2027-01-01T13:29:55.879225+00:00",
+  "accepted": true,
+  "publication": "final-f12-public-practice",
+  "finalizer_sha256": "281bad55b7e119690a1f99e848655e1ead54dd504df2ecc50cd9ad9c5b0b34f2",
+  "manifest_sha256": "14c1b0dbc82befe5bb95f91c6422e58dbcbfb34e831819834948bb9885fa055c",
+  "runner_sha256": "d557353c409cd309c77047b1b71cf12a9201ad2c7d33276cff4e36207238ba29",
+  "qualification": {
+    "path": "results/f12_integration_20270101T115050921962Z.json",
+    "sha256": "bb9f68ad7552d69ef755056c851cc7b735565f6a402b1d971daf0d596e604810"
+  },
+  "diagnostics": {
+    "path": "results/f12_submission_isolated_20270101T130556112766Z.json",
+    "sha256": "5dfc8082f25f9f6d928ea5c3626b0225b8a30a38247d817e477ba6313a19ef0c"
+  },
+  "source_candidate": {
+    "path": "results/f12_submission_isolated_20270101T130556112766Z.practice_candidate.json",
+    "sha256": "4441e6475b29ae2f56e327eb248b3abaa400a1841415e84a0a1927a000dcc99d"
+  },
+  "workers": [
+    {
+      "variant": "ablation",
+      "path": "results/f12_submission_isolated_20270101T130556112766Z.workers/ablation.json",
+      "sha256": "c7e9a7d929737512b16d5d10721872479505a57842a0b474c9bab2218755b005"
+    },
+    {
+      "variant": "baseline",
+      "path": "results/f12_submission_isolated_20270101T130556112766Z.workers/baseline.json",
+      "sha256": "7d3ea9b4c1933b3d4eacd74ea608c76d0325aa4f3df62c1e743ee388fa9d7e75"
+    },
+    {
+      "variant": "optimized",
+      "path": "results/f12_submission_isolated_20270101T130556112766Z.workers/optimized.json",
+      "sha256": "5495e53547e46dbd401b27933493f3ef32474ad4af819708fb5e65f3d62ad6ea"
+    }
+  ],
+  "practice_sha256": "4441e6475b29ae2f56e327eb248b3abaa400a1841415e84a0a1927a000dcc99d",
+  "optimized": "phase-f12-complete",
+  "ablation": "phase-f12-eager-verify",
+  "numerical": {
+    "workloads": 25,
+    "ties": 20,
+    "fixed": 3
+  },
+  "exact_replays": 18,
+  "exact_requests": 216,
+  "public_eligible": true,
+  "hard_limits_passed": true,
+  "original_release_ready": false,
+  "original_timing_review": {
+    "passed": false,
+    "checks": [
+      {
+        "workload": "burst",
+        "metric": "makespan_ms",
+        "current": 1750.829483000075,
+        "previous": 1672.7369300001556,
+        "d43": 2199.8453380001592,
+        "review_limit": 1756.3737765001633,
+        "passed": true
+      },
+      {
+        "workload": "burst",
+        "metric": "p95_ttft_ms",
+        "current": 933.7696569999798,
+        "previous": 882.5510950000626,
+        "d43": 1162.4728140000207,
+        "review_limit": 926.6786497500657,
+        "passed": false
+      },
+      {
+        "workload": "burst",
+        "metric": "peak_allocated_mib",
+        "current": 3691.1943359375,
+        "review_limit": 3762.84814453125,
+        "passed": true
+      },
+      {
+        "workload": "burst",
+        "metric": "peak_reserved_mib",
+        "current": 4034.0,
+        "review_limit": 4082.0,
+        "passed": true
+      },
+      {
+        "workload": "pressure",
+        "metric": "makespan_ms",
+        "current": 2317.373884999938,
+        "previous": 2221.191643999873,
+        "d43": 2966.999759999908,
+        "review_limit": 2332.251226199867,
+        "passed": true
+      },
+      {
+        "workload": "pressure",
+        "metric": "p95_ttft_ms",
+        "current": 1629.3991790000427,
+        "previous": 1543.032925999878,
+        "d43": 1924.8615750001045,
+        "review_limit": 1620.184572299872,
+        "passed": false
+      },
+      {
+        "workload": "pressure",
+        "metric": "p95_worst_gap_ms",
+        "current": 80.32755300007466,
+        "previous": 76.74348299997291,
+        "d43": 90.60203700005331,
+        "review_limit": 81.74348299997291,
+        "passed": true
+      },
+      {
+        "workload": "pressure",
+        "metric": "peak_allocated_mib",
+        "current": 3676.1083984375,
+        "review_limit": 3762.91357421875,
+        "passed": true
+      },
+      {
+        "workload": "pressure",
+        "metric": "peak_reserved_mib",
+        "current": 4014.0,
+        "review_limit": 4082.0,
+        "passed": true
+      },
+      {
+        "workload": "pressure",
+        "metric": "pressure_gap_goal",
+        "current": 80.32755300007466,
+        "review_limit": 85,
+        "passed": true
+      }
+    ],
+    "note": "Cross-session descriptive limits, not a new paired speedup qualification."
+  },
+  "historical_review_passed": false,
+  "accepted_ttft_deviations": [
+    {
+      "workload": "burst",
+      "metric": "p95_ttft_ms",
+      "current": 933.7696569999798,
+      "previous": 882.5510950000626,
+      "d43": 1162.4728140000207,
+      "review_limit": 926.6786497500657,
+      "passed": false,
+      "exceeded_by_ms": 7.091007249914128,
+      "historical_aa_band_ms": 14.199036099944351
+    },
+    {
+      "workload": "pressure",
+      "metric": "p95_ttft_ms",
+      "current": 1629.3991790000427,
+      "previous": 1543.032925999878,
+      "d43": 1924.8615750001045,
+      "review_limit": 1620.184572299872,
+      "passed": false,
+      "exceeded_by_ms": 9.214606700170862,
+      "historical_aa_band_ms": 16.13934650004012
+    }
+  ],
+  "approval": {
+    "diagnostics_sha256": "5dfc8082f25f9f6d928ea5c3626b0225b8a30a38247d817e477ba6313a19ef0c",
+    "reason": "Accepted the two small historical TTFT deviations for this exact isolated run following user approval of F.12 finalization. All numerical, worker, public eligibility, VRAM and absolute decode-gap checks passed. The reported historical timing review remains failed; GPU runtime conditions differed and do not justify a variant change."
+  },
+  "summary": [
+    {
+      "workload": "burst",
+      "variant": "baseline",
+      "trials": 3,
+      "p95_ttft_ms": 8340.106355999987,
+      "makespan_ms": 11768.940078000014,
+      "output_tokens_per_second": 24.471192655519243,
+      "peak_allocated_mib": 3071.02392578125,
+      "exact_request_fraction": 1.0,
+      "primary_metric": "p95_ttft_ms",
+      "primary_speedup_vs_baseline": 1.0,
+      "makespan_ratio_vs_baseline": 1.0,
+      "ttft_ratio_vs_baseline": 1.0,
+      "latency_eligible": true,
+      "public_trace_latency_points_proxy": 10.0
+    },
+    {
+      "workload": "burst",
+      "variant": "ablation",
+      "trials": 3,
+      "p95_ttft_ms": 860.506299000017,
+      "makespan_ms": 1775.1670689999628,
+      "output_tokens_per_second": 162.23825071419574,
+      "peak_allocated_mib": 3700.88232421875,
+      "exact_request_fraction": 1.0,
+      "primary_metric": "p95_ttft_ms",
+      "primary_speedup_vs_baseline": 9.692092162128175,
+      "makespan_ratio_vs_baseline": 0.15083491437927607,
+      "ttft_ratio_vs_baseline": 0.10317689754411308,
+      "latency_eligible": true,
+      "public_trace_latency_points_proxy": 20
+    },
+    {
+      "workload": "burst",
+      "variant": "optimized",
+      "trials": 3,
+      "p95_ttft_ms": 933.7696569999798,
+      "makespan_ms": 1750.829483000075,
+      "output_tokens_per_second": 164.4934602691904,
+      "peak_allocated_mib": 3691.1943359375,
+      "exact_request_fraction": 1.0,
+      "primary_metric": "p95_ttft_ms",
+      "primary_speedup_vs_baseline": 8.931652783401772,
+      "makespan_ratio_vs_baseline": 0.1487669638383958,
+      "ttft_ratio_vs_baseline": 0.11196136081984291,
+      "latency_eligible": true,
+      "public_trace_latency_points_proxy": 20
+    },
+    {
+      "workload": "pressure",
+      "variant": "baseline",
+      "trials": 3,
+      "p95_ttft_ms": 12502.597751000023,
+      "p95_worst_gap_ms": 408.5336020000341,
+      "makespan_ms": 14089.176837999958,
+      "output_tokens_per_second": 22.71246955584567,
+      "peak_allocated_mib": 3080.75830078125,
+      "exact_request_fraction": 1.0,
+      "primary_metric": "p95_worst_gap_ms",
+      "primary_speedup_vs_baseline": 1.0,
+      "makespan_ratio_vs_baseline": 1.0,
+      "ttft_ratio_vs_baseline": 1.0,
+      "latency_eligible": true,
+      "public_trace_latency_points_proxy": 10.0
+    },
+    {
+      "workload": "pressure",
+      "variant": "ablation",
+      "trials": 3,
+      "p95_ttft_ms": 1473.856485000024,
+      "p95_worst_gap_ms": 79.95331699999042,
+      "makespan_ms": 2270.8936709999534,
+      "output_tokens_per_second": 140.91368701516214,
+      "peak_allocated_mib": 3714.36328125,
+      "exact_request_fraction": 1.0,
+      "primary_metric": "p95_worst_gap_ms",
+      "primary_speedup_vs_baseline": 5.109651698378981,
+      "makespan_ratio_vs_baseline": 0.1611800105223408,
+      "ttft_ratio_vs_baseline": 0.11788402013350682,
+      "latency_eligible": true,
+      "public_trace_latency_points_proxy": 20
+    },
+    {
+      "workload": "pressure",
+      "variant": "optimized",
+      "trials": 3,
+      "p95_ttft_ms": 1629.3991790000427,
+      "p95_worst_gap_ms": 80.32755300007466,
+      "makespan_ms": 2317.373884999938,
+      "output_tokens_per_second": 138.08734191375794,
+      "peak_allocated_mib": 3676.1083984375,
+      "exact_request_fraction": 1.0,
+      "primary_metric": "p95_worst_gap_ms",
+      "primary_speedup_vs_baseline": 5.085846471629161,
+      "makespan_ratio_vs_baseline": 0.16447901191429032,
+      "ttft_ratio_vs_baseline": 0.13032485019920878,
+      "latency_eligible": true,
+      "public_trace_latency_points_proxy": 20
+    }
+  ],
+  "note": "Original historical review retained unchanged; acceptance is scoped to these exact evidence bytes. Public proxy is not a hidden judge score."
+}

@@ -1,0 +1,11 @@
+# F.12 architecture
+
+The target-only FP16 Qwen2.5-1.5B engine runs FIFO admission with up to eight slots. Decode ready requests before running the oldest unfinished prefill; cold prompts retain canonical 128-token boundaries, cached prompts use the 256/512 two-tier policy. Broadcast-compatible SDPA arithmetic and selective final logits are unchanged. A 16-token prefix cache only stores/reuses previously observed prefixes within a replay. F.7 batched prefix copies are enabled, budgeted multi-prefill is disabled.
+
+Local n-gram proposals are verified by the target, with max draft 4, minimum batch drafts 2 and coverage .35. Verification-only margin .125 uses authoritative original Q1 recheck and serial fallback, with early commit and prefill-aware cooldown. Speculation never bypasses exact target verification.
+
+F.12 adds 24 exact prefill graphs, 30 exact verification graphs and 3 folded native-KV GQA ordinary-decode graphs. Five legacy Q1/group route signatures remain as metadata, not owning captures. Unseen valid shapes follow selective eager prefill, eager verification or original Q1. All graph routing uses actual live shape/slot state, not request labels or fixture identity.
+
+Production entry: `submission.py` -> `src/execution/f12_runtime.py` -> `src/phase_f12.py` -> qualified F.11/F.10/F.9/F.7/F.6/F.5S/F.1 and D.4.3 classes. The model-lifetime owner captures a compact bank outside timed steps; `ReplayLease` invalidates previous replay handles. Each fresh engine gets clean KV contents, logical ownership, queue, prefix trie, proposer and counters. A failed replay poisons the owner rather than mutating scheduler or silently changing variant. Graph views share buffers; verified output ownership and stream ordering are preserved.
+
+The ablation removes only exact verification graph dispatch through a non-owning empty verify mapping. The same captures are kept resident to isolate steady-state replay behavior. Both integrated public runs measured the ablation; all token sequences were exact. The final isolated run showed lower verification wall time with F.12, but some ablation end-to-end metrics were better under unequal worker GPU conditions. The optimizer is unchanged; see the final diagnostic and acceptance receipt rather than assuming every measurement must favor the optimized arm.
