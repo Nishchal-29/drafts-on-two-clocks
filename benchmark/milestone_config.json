@@ -1,0 +1,1782 @@
+{
+  "registry": {
+    "v0": {
+      "label": "Baseline",
+      "change": "Serial FIFO, canonical 128-token prefill",
+      "status": "reference"
+    },
+    "v2": {
+      "label": "A: batched",
+      "change": "Static KV and continuous batching",
+      "status": "milestone"
+    },
+    "lean-256-512": {
+      "label": "B: two-tier",
+      "change": "Lean prefill, 256/512 chunks",
+      "status": "milestone"
+    },
+    "bplus-fast": {
+      "label": "B+: fast",
+      "change": "Prompt prestaging and contiguous KV",
+      "status": "milestone"
+    },
+    "bplus-graph": {
+      "label": "B+: Q1 graph",
+      "change": "CUDA Graph decode; historical tradeoff",
+      "status": "milestone"
+    },
+    "phase-c": {
+      "label": "C: prefix",
+      "change": "Prefix cache without graph decode",
+      "status": "milestone"
+    },
+    "phase-c-graph": {
+      "label": "C: prefix + graph",
+      "change": "Prefix cache and Q1 graph",
+      "status": "milestone"
+    },
+    "phase-d-ngram-local": {
+      "label": "D: local n-gram",
+      "change": "Verify-only 0.125 guard, Q1-serial fallback; Burst win, Pressure tradeoff",
+      "status": "tradeoff"
+    },
+    "phase-d43-cooldown": {
+      "label": "D.4.3",
+      "change": "Frozen cooldown + early emit + guarded speculation",
+      "status": "frozen-reference"
+    },
+    "phase-f1-logits": {
+      "label": "F.1 logits",
+      "change": "Selective final-prefill logits; exact stress track",
+      "status": "milestone"
+    },
+    "phase-f5s-canonical-logits": {
+      "label": "F.5S canonical",
+      "change": "Canonical cold chunking + selective logits; correctness bridge",
+      "status": "bridge"
+    },
+    "phase-f6-graph-logits": {
+      "label": "F.6 prefill graphs",
+      "change": "First exact prefill graph bank; unpromoted timing bridge",
+      "status": "bridge"
+    },
+    "phase-f7-selective-graph": {
+      "label": "F.7 short graphs",
+      "change": "Selective prefill captures + batched prefix; unpromoted",
+      "status": "milestone"
+    },
+    "phase-f9-combined": {
+      "label": "F.9 verify graphs",
+      "change": "Exact verification graphs + shorter Q1; unpromoted",
+      "status": "milestone"
+    },
+    "phase-f10-grouped": {
+      "label": "F.10 grouped",
+      "change": "Additional exact verify and grouped Q1; unpromoted",
+      "status": "milestone"
+    },
+    "phase-f11-combined": {
+      "label": "F.11 folded",
+      "change": "Folded GQA and selected large prefills; A/A failed",
+      "status": "milestone"
+    },
+    "phase-f12-complete": {
+      "label": "F.12 complete",
+      "change": "Qualified complete graph coverage + compact bank",
+      "status": "qualified"
+    }
+  },
+  "variants": [
+    "v0",
+    "v2",
+    "lean-256-512",
+    "bplus-fast",
+    "bplus-graph",
+    "phase-c",
+    "phase-c-graph",
+    "phase-d-ngram-local",
+    "phase-d43-cooldown",
+    "phase-f1-logits",
+    "phase-f5s-canonical-logits",
+    "phase-f6-graph-logits",
+    "phase-f7-selective-graph",
+    "phase-f9-combined",
+    "phase-f10-grouped",
+    "phase-f11-combined",
+    "phase-f12-complete"
+  ],
+  "f12_plan": {
+    "base_prefills": [
+      [
+        0,
+        128,
+        false
+      ],
+      [
+        128,
+        128,
+        false
+      ],
+      [
+        256,
+        128,
+        false
+      ],
+      [
+        384,
+        128,
+        false
+      ],
+      [
+        0,
+        128,
+        true
+      ],
+      [
+        512,
+        128,
+        false
+      ],
+      [
+        640,
+        128,
+        true
+      ],
+      [
+        384,
+        128,
+        true
+      ],
+      [
+        512,
+        128,
+        true
+      ],
+      [
+        128,
+        128,
+        true
+      ],
+      [
+        256,
+        128,
+        true
+      ],
+      [
+        16,
+        112,
+        true
+      ],
+      [
+        112,
+        16,
+        true
+      ],
+      [
+        0,
+        16,
+        true
+      ],
+      [
+        240,
+        16,
+        true
+      ],
+      [
+        384,
+        16,
+        true
+      ],
+      [
+        496,
+        16,
+        true
+      ],
+      [
+        128,
+        256,
+        false
+      ],
+      [
+        384,
+        256,
+        false
+      ]
+    ],
+    "base_verify": [
+      [
+        1,
+        3,
+        175,
+        "slot-3"
+      ],
+      [
+        1,
+        5,
+        148,
+        "slot-0"
+      ],
+      [
+        1,
+        5,
+        150,
+        "slot-0"
+      ],
+      [
+        1,
+        5,
+        172,
+        "slot-3"
+      ],
+      [
+        2,
+        4,
+        152,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        146,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        148,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        150,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        151,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        169,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        174,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        827,
+        "gather"
+      ],
+      [
+        3,
+        5,
+        170,
+        "gather"
+      ],
+      [
+        3,
+        5,
+        534,
+        "gather"
+      ],
+      [
+        3,
+        5,
+        822,
+        "gather"
+      ],
+      [
+        4,
+        5,
+        529,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        524,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        530,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        535,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        525,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        536,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        787,
+        "gather"
+      ],
+      [
+        7,
+        5,
+        538,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        527,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        532,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        537,
+        "gather"
+      ]
+    ],
+    "added_prefills": [
+      [
+        16,
+        240,
+        true
+      ],
+      [
+        16,
+        256,
+        false
+      ],
+      [
+        272,
+        240,
+        true
+      ],
+      [
+        272,
+        256,
+        false
+      ],
+      [
+        528,
+        240,
+        true
+      ]
+    ],
+    "added_verify": [
+      [
+        7,
+        5,
+        785,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        535,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        539,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        783,
+        "gather"
+      ]
+    ],
+    "prefills": [
+      [
+        0,
+        128,
+        false
+      ],
+      [
+        128,
+        128,
+        false
+      ],
+      [
+        256,
+        128,
+        false
+      ],
+      [
+        384,
+        128,
+        false
+      ],
+      [
+        0,
+        128,
+        true
+      ],
+      [
+        512,
+        128,
+        false
+      ],
+      [
+        640,
+        128,
+        true
+      ],
+      [
+        384,
+        128,
+        true
+      ],
+      [
+        512,
+        128,
+        true
+      ],
+      [
+        128,
+        128,
+        true
+      ],
+      [
+        256,
+        128,
+        true
+      ],
+      [
+        16,
+        112,
+        true
+      ],
+      [
+        112,
+        16,
+        true
+      ],
+      [
+        0,
+        16,
+        true
+      ],
+      [
+        240,
+        16,
+        true
+      ],
+      [
+        384,
+        16,
+        true
+      ],
+      [
+        496,
+        16,
+        true
+      ],
+      [
+        128,
+        256,
+        false
+      ],
+      [
+        384,
+        256,
+        false
+      ],
+      [
+        16,
+        240,
+        true
+      ],
+      [
+        16,
+        256,
+        false
+      ],
+      [
+        272,
+        240,
+        true
+      ],
+      [
+        272,
+        256,
+        false
+      ],
+      [
+        528,
+        240,
+        true
+      ]
+    ],
+    "verify": [
+      [
+        1,
+        3,
+        175,
+        "slot-3"
+      ],
+      [
+        1,
+        5,
+        148,
+        "slot-0"
+      ],
+      [
+        1,
+        5,
+        150,
+        "slot-0"
+      ],
+      [
+        1,
+        5,
+        172,
+        "slot-3"
+      ],
+      [
+        2,
+        4,
+        152,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        146,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        148,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        150,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        151,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        169,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        174,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        827,
+        "gather"
+      ],
+      [
+        3,
+        5,
+        170,
+        "gather"
+      ],
+      [
+        3,
+        5,
+        534,
+        "gather"
+      ],
+      [
+        3,
+        5,
+        822,
+        "gather"
+      ],
+      [
+        4,
+        5,
+        529,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        524,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        530,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        535,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        525,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        536,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        787,
+        "gather"
+      ],
+      [
+        7,
+        5,
+        538,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        527,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        532,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        537,
+        "gather"
+      ],
+      [
+        7,
+        5,
+        785,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        535,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        539,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        783,
+        "gather"
+      ]
+    ],
+    "folded": {
+      "full:4:4": "uniform:800",
+      "group:4:1": "uniform:800",
+      "group:4:2": "uniform:800",
+      "group:4:3": "uniform:800",
+      "q1:256": "uniform:256",
+      "q1:544": "uniform:544"
+    },
+    "folded_graphs": [
+      "uniform:256",
+      "uniform:544",
+      "uniform:800"
+    ],
+    "q1_keys": [
+      256,
+      544
+    ],
+    "group_keys": [
+      [
+        4,
+        1
+      ],
+      [
+        4,
+        2
+      ],
+      [
+        4,
+        3
+      ]
+    ],
+    "retired_q1": [
+      256,
+      544
+    ],
+    "retired_groups": [
+      [
+        4,
+        1
+      ],
+      [
+        4,
+        2
+      ],
+      [
+        4,
+        3
+      ]
+    ],
+    "legacy_capture_count": 5,
+    "counts": {
+      "burst": {
+        "prefill_calls": 16,
+        "verify_calls": 12,
+        "q1_calls": 27,
+        "new_prefill_calls": 10,
+        "new_verify_calls": 0
+      },
+      "pressure": {
+        "prefill_calls": 28,
+        "verify_calls": 8,
+        "q1_calls": 36,
+        "new_prefill_calls": 12,
+        "new_verify_calls": 3
+      },
+      "cold-no-prefix": {
+        "prefill_calls": 30,
+        "verify_calls": 8,
+        "q1_calls": 38,
+        "new_prefill_calls": 0,
+        "new_verify_calls": 2
+      }
+    },
+    "archive_evidence": {
+      "prefill:16:256:0": {
+        "source": "F.11",
+        "calls": 8,
+        "decision": {
+          "exact": true,
+          "qualified": false,
+          "median_gain_ms": -0.39364350004689186,
+          "p25_gain_ms": -0.9101570001348591,
+          "median_event_gain_ms": -0.375823974609375,
+          "p90_wall_gain_ms": 2.816555799915932,
+          "pairs": 8,
+          "states": 2
+        }
+      },
+      "prefill:272:240:1": {
+        "source": "F.11",
+        "calls": 4,
+        "decision": {
+          "exact": true,
+          "qualified": false,
+          "median_gain_ms": 0.37915200005045335,
+          "p25_gain_ms": 0.21581125011493896,
+          "median_event_gain_ms": 0.3719043731689453,
+          "p90_wall_gain_ms": 0.17902630006574327,
+          "pairs": 4,
+          "states": 1
+        }
+      },
+      "prefill:16:240:1": {
+        "source": "F.11",
+        "calls": 2,
+        "decision": {
+          "exact": true,
+          "qualified": false,
+          "median_gain_ms": 0.12313250005036025,
+          "p25_gain_ms": -0.31359274996134445,
+          "median_event_gain_ms": 0.12318229675292969,
+          "p90_wall_gain_ms": 0.5207338000104755,
+          "pairs": 4,
+          "states": 1
+        }
+      },
+      "prefill:272:256:0": {
+        "source": "F.11",
+        "calls": 4,
+        "decision": {
+          "exact": true,
+          "qualified": false,
+          "median_gain_ms": -0.08329299998877104,
+          "p25_gain_ms": -0.9728855000048497,
+          "median_event_gain_ms": -0.07491302490234375,
+          "p90_wall_gain_ms": -0.6276671000023271,
+          "pairs": 4,
+          "states": 1
+        }
+      },
+      "prefill:528:240:1": {
+        "source": "F.11",
+        "calls": 4,
+        "decision": {
+          "exact": true,
+          "qualified": false,
+          "median_gain_ms": -0.48613100005923116,
+          "p25_gain_ms": -0.9730247500954192,
+          "median_event_gain_ms": -0.45377540588378906,
+          "p90_wall_gain_ms": 3.9766472999303915,
+          "pairs": 8,
+          "states": 1
+        }
+      },
+      "verify:8:5:783:gather": {
+        "source": "F.9",
+        "calls": 2,
+        "decision": {
+          "kind": "verify",
+          "key": [
+            8,
+            5,
+            783,
+            "gather"
+          ],
+          "exact": true,
+          "qualified": false,
+          "median_gain_ms": 1.002025499985848,
+          "p25_gain_ms": 0.8589317499456683,
+          "median_event_gain_ms": 1.0147819519042969,
+          "wins": 4,
+          "pairs": 4,
+          "states": 1,
+          "observed_calls": 2,
+          "selected": false
+        }
+      },
+      "verify:7:5:785:gather": {
+        "source": "F.9",
+        "calls": 1,
+        "decision": {
+          "kind": "verify",
+          "key": [
+            7,
+            5,
+            785,
+            "gather"
+          ],
+          "exact": true,
+          "qualified": false,
+          "median_gain_ms": 2.7419375000476975,
+          "p25_gain_ms": 1.059971750009936,
+          "median_event_gain_ms": 2.76251220703125,
+          "wins": 4,
+          "pairs": 4,
+          "states": 1,
+          "observed_calls": 1,
+          "selected": false
+        }
+      },
+      "verify:8:5:535:gather": {
+        "source": "F.9",
+        "calls": 1,
+        "decision": {
+          "kind": "verify",
+          "key": [
+            8,
+            5,
+            535,
+            "gather"
+          ],
+          "exact": true,
+          "qualified": false,
+          "median_gain_ms": 1.4474834999873565,
+          "p25_gain_ms": 0.6919312500599517,
+          "median_event_gain_ms": 1.4506874084472656,
+          "wins": 4,
+          "pairs": 4,
+          "states": 1,
+          "observed_calls": 1,
+          "selected": false
+        }
+      },
+      "verify:8:5:539:gather": {
+        "source": "F.9",
+        "calls": 1,
+        "decision": {
+          "kind": "verify",
+          "key": [
+            8,
+            5,
+            539,
+            "gather"
+          ],
+          "exact": true,
+          "qualified": false,
+          "median_gain_ms": 1.8794819999925494,
+          "p25_gain_ms": 1.4107062500272605,
+          "median_event_gain_ms": 1.8816814422607422,
+          "wins": 4,
+          "pairs": 4,
+          "states": 1,
+          "observed_calls": 1,
+          "selected": false
+        }
+      }
+    },
+    "probe_state_targets": {
+      "prefill:16:256:0": {
+        "burst": 1,
+        "pressure": 1
+      },
+      "prefill:272:240:1": {
+        "burst": 1
+      },
+      "prefill:16:240:1": {
+        "burst": 1
+      },
+      "prefill:272:256:0": {
+        "pressure": 1
+      },
+      "prefill:528:240:1": {
+        "pressure": 1
+      },
+      "verify:8:5:783:gather": {
+        "pressure": 2
+      },
+      "verify:7:5:785:gather": {
+        "pressure": 1
+      },
+      "verify:8:5:535:gather": {
+        "cold-no-prefix": 1
+      },
+      "verify:8:5:539:gather": {
+        "cold-no-prefix": 1
+      }
+    },
+    "expected_capture_count": 57
+  },
+  "f6_keys": [
+    [
+      0,
+      128,
+      false
+    ],
+    [
+      128,
+      128,
+      false
+    ],
+    [
+      256,
+      128,
+      false
+    ],
+    [
+      384,
+      128,
+      false
+    ],
+    [
+      0,
+      128,
+      true
+    ],
+    [
+      512,
+      128,
+      false
+    ],
+    [
+      640,
+      128,
+      true
+    ],
+    [
+      384,
+      128,
+      true
+    ],
+    [
+      512,
+      128,
+      true
+    ],
+    [
+      128,
+      128,
+      true
+    ],
+    [
+      16,
+      256,
+      false
+    ],
+    [
+      48,
+      256,
+      false
+    ],
+    [
+      256,
+      128,
+      true
+    ],
+    [
+      304,
+      256,
+      false
+    ],
+    [
+      128,
+      256,
+      false
+    ],
+    [
+      272,
+      240,
+      true
+    ],
+    [
+      272,
+      256,
+      false
+    ],
+    [
+      384,
+      256,
+      false
+    ],
+    [
+      528,
+      240,
+      true
+    ],
+    [
+      16,
+      240,
+      true
+    ]
+  ],
+  "short_keys": [
+    [
+      0,
+      128,
+      false
+    ],
+    [
+      128,
+      128,
+      false
+    ],
+    [
+      256,
+      128,
+      false
+    ],
+    [
+      384,
+      128,
+      false
+    ],
+    [
+      0,
+      128,
+      true
+    ],
+    [
+      512,
+      128,
+      false
+    ],
+    [
+      640,
+      128,
+      true
+    ],
+    [
+      384,
+      128,
+      true
+    ],
+    [
+      512,
+      128,
+      true
+    ],
+    [
+      128,
+      128,
+      true
+    ],
+    [
+      256,
+      128,
+      true
+    ],
+    [
+      16,
+      112,
+      true
+    ],
+    [
+      112,
+      16,
+      true
+    ],
+    [
+      0,
+      16,
+      true
+    ],
+    [
+      240,
+      16,
+      true
+    ],
+    [
+      384,
+      16,
+      true
+    ],
+    [
+      496,
+      16,
+      true
+    ]
+  ],
+  "costs_ms": {
+    "0:128:intermediate": 28.316701599851513,
+    "128:128:intermediate": 26.097946399977445,
+    "256:128:intermediate": 26.555353600087983,
+    "384:128:intermediate": 26.887235400090503,
+    "0:128:final": 30.554156799962584,
+    "512:128:intermediate": 27.890385200043966,
+    "640:128:final": 30.655074599917498,
+    "384:128:final": 29.601547799939,
+    "512:128:final": 29.38076259997615,
+    "128:128:final": 28.708762399992338,
+    "256:128:final": 29.241925200039987,
+    "16:112:final": 27.511958600007347,
+    "112:16:final": 20.873492399869065,
+    "0:16:final": 21.452537200093502,
+    "240:16:final": 21.220032200017158,
+    "384:16:final": 21.654946199987535,
+    "496:16:final": 21.722285399982866
+  },
+  "f9_selection": {
+    "q1_keys": [
+      256
+    ],
+    "verify_keys": [
+      [
+        1,
+        3,
+        175,
+        "slot-3"
+      ],
+      [
+        1,
+        5,
+        172,
+        "slot-3"
+      ],
+      [
+        2,
+        5,
+        169,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        174,
+        "gather"
+      ],
+      [
+        3,
+        5,
+        534,
+        "gather"
+      ],
+      [
+        4,
+        5,
+        529,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        524,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        530,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        535,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        525,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        536,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        787,
+        "gather"
+      ],
+      [
+        7,
+        5,
+        538,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        527,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        532,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        537,
+        "gather"
+      ]
+    ]
+  },
+  "f10_selection": {
+    "q1_keys": [
+      256,
+      544
+    ],
+    "verify_keys": [
+      [
+        1,
+        3,
+        175,
+        "slot-3"
+      ],
+      [
+        1,
+        5,
+        148,
+        "slot-0"
+      ],
+      [
+        1,
+        5,
+        150,
+        "slot-0"
+      ],
+      [
+        1,
+        5,
+        172,
+        "slot-3"
+      ],
+      [
+        2,
+        4,
+        152,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        146,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        148,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        150,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        151,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        169,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        174,
+        "gather"
+      ],
+      [
+        2,
+        5,
+        827,
+        "gather"
+      ],
+      [
+        3,
+        5,
+        170,
+        "gather"
+      ],
+      [
+        3,
+        5,
+        534,
+        "gather"
+      ],
+      [
+        3,
+        5,
+        822,
+        "gather"
+      ],
+      [
+        4,
+        5,
+        529,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        524,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        530,
+        "gather"
+      ],
+      [
+        5,
+        5,
+        535,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        525,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        536,
+        "gather"
+      ],
+      [
+        6,
+        5,
+        787,
+        "gather"
+      ],
+      [
+        7,
+        5,
+        538,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        527,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        532,
+        "gather"
+      ],
+      [
+        8,
+        5,
+        537,
+        "gather"
+      ]
+    ],
+    "group_keys": [
+      [
+        4,
+        1
+      ],
+      [
+        4,
+        2
+      ],
+      [
+        4,
+        3
+      ]
+    ],
+    "decisions": [
+      {
+        "kind": "q1",
+        "key": 544,
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 4.017743999895629,
+        "p25_gain_ms": 3.904058249958098,
+        "median_event_gain_ms": 4.012784004211426,
+        "wins": 24,
+        "pairs": 24,
+        "states": 6,
+        "observed_calls": 43
+      },
+      {
+        "kind": "q1",
+        "key": 576,
+        "exact": true,
+        "qualified": true,
+        "selected": false,
+        "median_gain_ms": 3.7262244999851646,
+        "p25_gain_ms": 3.6423962500009566,
+        "median_event_gain_ms": 3.730062484741211,
+        "wins": 24,
+        "pairs": 24,
+        "states": 6,
+        "observed_calls": 43
+      },
+      {
+        "kind": "verify",
+        "key": [
+          2,
+          5,
+          146,
+          "gather"
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 26.79889749998665,
+        "p25_gain_ms": 26.570892750044095,
+        "median_event_gain_ms": 26.805824279785156,
+        "wins": 4,
+        "pairs": 4,
+        "states": 1,
+        "observed_calls": 1
+      },
+      {
+        "kind": "verify",
+        "key": [
+          2,
+          5,
+          148,
+          "gather"
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 29.548464499953297,
+        "p25_gain_ms": 25.847868749991676,
+        "median_event_gain_ms": 29.563712120056152,
+        "wins": 4,
+        "pairs": 4,
+        "states": 1,
+        "observed_calls": 1
+      },
+      {
+        "kind": "verify",
+        "key": [
+          2,
+          5,
+          150,
+          "gather"
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 42.974764499945195,
+        "p25_gain_ms": 42.26397449997421,
+        "median_event_gain_ms": 42.97558307647705,
+        "wins": 4,
+        "pairs": 4,
+        "states": 1,
+        "observed_calls": 1
+      },
+      {
+        "kind": "verify",
+        "key": [
+          2,
+          5,
+          151,
+          "gather"
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 18.563448500003688,
+        "p25_gain_ms": 18.18235725002637,
+        "median_event_gain_ms": 18.576257705688477,
+        "wins": 4,
+        "pairs": 4,
+        "states": 1,
+        "observed_calls": 1
+      },
+      {
+        "kind": "verify",
+        "key": [
+          2,
+          4,
+          152,
+          "gather"
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 17.955816000039704,
+        "p25_gain_ms": 16.88608500003852,
+        "median_event_gain_ms": 17.95060920715332,
+        "wins": 4,
+        "pairs": 4,
+        "states": 1,
+        "observed_calls": 1
+      },
+      {
+        "kind": "q1",
+        "key": 800,
+        "exact": true,
+        "qualified": false,
+        "selected": false,
+        "median_gain_ms": 0.37798750003048553,
+        "p25_gain_ms": 0.20987100000979808,
+        "median_event_gain_ms": 0.37201595306396484,
+        "wins": 27,
+        "pairs": 28,
+        "states": 7,
+        "observed_calls": 23
+      },
+      {
+        "kind": "verify",
+        "key": [
+          1,
+          5,
+          148,
+          "slot-0"
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 15.567862500006413,
+        "p25_gain_ms": 15.324564750017089,
+        "median_event_gain_ms": 15.560464859008789,
+        "wins": 4,
+        "pairs": 4,
+        "states": 1,
+        "observed_calls": 1
+      },
+      {
+        "kind": "verify",
+        "key": [
+          1,
+          5,
+          150,
+          "slot-0"
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 18.506086000002142,
+        "p25_gain_ms": 15.097514249958977,
+        "median_event_gain_ms": 18.45547103881836,
+        "wins": 4,
+        "pairs": 4,
+        "states": 1,
+        "observed_calls": 1
+      },
+      {
+        "kind": "verify",
+        "key": [
+          3,
+          5,
+          822,
+          "gather"
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 19.56083149997312,
+        "p25_gain_ms": 19.451114499958067,
+        "median_event_gain_ms": 19.560847282409668,
+        "wins": 4,
+        "pairs": 4,
+        "states": 1,
+        "observed_calls": 1
+      },
+      {
+        "kind": "verify",
+        "key": [
+          2,
+          5,
+          827,
+          "gather"
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 18.395010500114495,
+        "p25_gain_ms": 14.736265499948331,
+        "median_event_gain_ms": 18.40873622894287,
+        "wins": 8,
+        "pairs": 8,
+        "states": 2,
+        "observed_calls": 1
+      },
+      {
+        "kind": "verify",
+        "key": [
+          3,
+          5,
+          170,
+          "gather"
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 19.32830050003531,
+        "p25_gain_ms": 15.83548650000921,
+        "median_event_gain_ms": 19.314751625061035,
+        "wins": 4,
+        "pairs": 4,
+        "states": 1,
+        "observed_calls": 1
+      },
+      {
+        "kind": "group",
+        "key": [
+          4,
+          1
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 5.479604500067126,
+        "p25_gain_ms": 5.415247250027733,
+        "median_event_gain_ms": 5.474111557006836,
+        "wins": 8,
+        "pairs": 8,
+        "states": 2,
+        "observed_calls": 3
+      },
+      {
+        "kind": "group",
+        "key": [
+          4,
+          2
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 4.1112944999781575,
+        "p25_gain_ms": 4.063242500052411,
+        "median_event_gain_ms": 4.107024192810059,
+        "wins": 8,
+        "pairs": 8,
+        "states": 2,
+        "observed_calls": 3
+      },
+      {
+        "kind": "group",
+        "key": [
+          4,
+          3
+        ],
+        "exact": true,
+        "qualified": true,
+        "selected": true,
+        "median_gain_ms": 2.575985500072875,
+        "p25_gain_ms": 2.5123129999826688,
+        "median_event_gain_ms": 2.570977210998535,
+        "wins": 8,
+        "pairs": 8,
+        "states": 2,
+        "observed_calls": 15
+      },
+      {
+        "kind": "group",
+        "key": [
+          4,
+          4
+        ],
+        "exact": true,
+        "qualified": false,
+        "selected": false,
+        "median_gain_ms": 0.69003249996058,
+        "p25_gain_ms": 0.6107522499974039,
+        "median_event_gain_ms": 0.6942882537841797,
+        "wins": 8,
+        "pairs": 8,
+        "states": 2,
+        "observed_calls": 2
+      }
+    ],
+    "new_shape_count": 14
+  }
+}

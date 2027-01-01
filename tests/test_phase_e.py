@@ -61,24 +61,21 @@ def fixtures():
 
 class TestFrozenAdapter(unittest.TestCase):
     def test_mapping_and_fixed_options(self):
-        d, c = ModuleType('src.phase_d'), ModuleType('src.phase_b_and_c')
-        d.make_phase_d = Mock(side_effect=lambda *_args, **_kw: object())
-        c.make_simple = Mock(side_effect=lambda *_args: object())
+        runtime = ModuleType('src.execution.f12_runtime')
+        runtime.make_frozen_engine = Mock(side_effect=lambda *_: object())
         context = object()
-        with patch.dict(sys.modules, {'src.phase_d': d, 'src.phase_b_and_c': c}):
+        with patch.dict(sys.modules, {'src.execution.f12_runtime': runtime}):
             a = submission.make_engine(context, 'optimized')
             b = submission.make_engine(context, 'optimized')
             self.assertIsNot(a, b)
-            d.make_phase_d.assert_called_with(
-                context, 'phase-d43-cooldown', max_draft=4, min_batch_drafts=2,
-                logit_margin=.125, guard_scope='verify', guard_fallback='q1-serial',
-                graph_min_batch=None, min_draft_coverage=.35)
+            runtime.make_frozen_engine.assert_called_with(context, 'phase-f12-complete')
             submission.make_engine(context, 'ablation')
-            c.make_simple.assert_called_once_with(context, 'phase-c-graph')
+            runtime.make_frozen_engine.assert_called_with(context, 'phase-f12-eager-verify')
             with self.assertRaises(ValueError):
                 submission.make_engine(context, 'baseline')
             with self.assertRaises(TypeError):
                 submission.OPTIMIZED_OPTIONS['max_draft'] = 3
+
 
 
 class TestContract(unittest.TestCase):

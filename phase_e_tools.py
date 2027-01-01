@@ -30,7 +30,7 @@ ENV_FIELDS = ('gpu', 'torch', 'transformers', 'target_revision')
 DEFAULT_INPUTS = Path('public-inputs.json')
 DEFAULT_CANARY = Path('public-oracle.json')
 DEFAULT_OUTPUT = Path('results/practice.json')
-DEFAULT_DIAGNOSTICS = Path('results/phase_e_diagnostics.json')
+DEFAULT_DIAGNOSTICS = Path('results/f12_submission_diagnostics.json')
 
 
 class ValidationError(ValueError):
@@ -283,152 +283,11 @@ def print_summary(rows):
 
 
 def run(args):
-    import torch
-    import transformers
-    from practice import run_replay
-    from src.baseline import BaselineEngine
-    from src.model import load_context, TARGET, TARGET_REVISION
-    from src.cuda_graph_decoder import clear_shared_graph_runtimes
-    from tests.oracle import oracle_generate
-    from phase_d_tools import telemetry_errors, driver_worst_steady_gap_trace
-
-    inputs, canary = read_json(args.inputs), read_json(args.canary)
-    require(torch.cuda.is_available() and torch.cuda.device_count() == 1, 'Select one Colab T4')
-    require(torch.cuda.get_device_capability(0) == (7, 5) and torch.cuda.get_device_name(0).endswith('T4'), 'Pinned T4 required')
-    environment = dict(gpu=torch.cuda.get_device_name(0), torch=str(torch.__version__),
-                       transformers=transformers.__version__, target_revision=TARGET_REVISION)
-    check_environment(environment, canary)
-    require(canary['target'] == TARGET and canary['dtype'] == 'float16', 'Pinned oracle target/dtype mismatch')
-    ctx = load_context()
-    require(next(ctx.target.parameters()).dtype == torch.float16 and not ctx.target.training, 'Expected FP16 eval target')
-
-    report = dict(environment=environment, workloads={w: {v: {'trials': []} for v in VARIANTS} for w in WORKLOADS})
-    diagnostic = dict(environment=environment, settings=dict(trials=TRIALS, baseline='serial FIFO / 128-token prefill',
-                      ablation=ABLATION_ENGINE, optimized=OPTIMIZED_ENGINE, optimized_options=dict(OPTIMIZED_OPTIONS),
-                      input_sha256=sha256(args.inputs), canary_sha256=sha256(args.canary)),
-                      pinned_canary={}, oracle_token_ids={}, workloads={w: {v: {'metrics': [], 'internal_stats': []} for v in VARIANTS} for w in WORKLOADS})
-    partial = args.out.with_name(args.out.stem + '.partial.json')
-    last_profile = None
-
-    def clear(variant):
-        nonlocal last_profile
-        profile = 'serial' if variant == 'baseline' else 'q1-840'
-        # Don't include an unused graph/static KV allocation in the baseline's
-        # peak memory. Equal graph profiles may share compiled code/buffers;
-        # their factory resets contents and all replay-local metadata.
-        if profile != last_profile:
-            clear_shared_graph_runtimes(ctx.target)
-        last_profile = profile
-        gc.collect()
-        torch.cuda.empty_cache()
-        torch.cuda.synchronize()
-
-    def replay(variant, requests, workload):
-        clear(variant)
-        factory = BaselineEngine if variant == 'baseline' else lambda c: make_engine(c, variant)
-        tracked = TrackedFactory(factory)
-        result = run_replay(factory=tracked, context=ctx, requests=requests, workload=workload)
-        engine = tracked.finish()
-        if hasattr(engine, 'get_stats'):
-            stats = engine.get_stats()
-        else:
-            ex = engine.executor
-            stats = dict(prefill_calls=ex.prefill_calls, decode_calls=ex.decode_calls,
-                         total_target_forwards=ex.prefill_calls + ex.decode_calls)
-        if workload == 'pressure' and 'worst_step_trace' in stats:
-            stats['driver_worst_steady_gap_trace'] = driver_worst_steady_gap_trace(result, requests, stats)
-        # Keep this separate from checks so a measured failure can be retained
-        # in the partial artifact before aborting the run.
-        shared_config_ok = (variant == 'baseline' or
-                            (engine.active_chunk == 256 and engine.idle_chunk == 512 and engine.immediate and
-                             engine.prefix_cache is not None and engine.cache.max_seq_len == 840))
-        return result, stats, shared_config_ok
-
-    def check_variant(variant, result, stats, shared_config_ok):
-        require(shared_config_ok, 'Phase C shared mechanisms changed')
-        if variant == 'optimized':
-            failures = telemetry_errors(OPTIMIZED_ENGINE, stats, result['token_ids'])
-            require(not failures, f'Optimized telemetry failure: {failures}')
-            for name, value in OPTIMIZED_OPTIONS.items():
-                require(name in stats and stats[name] == value, f'Frozen optimized setting changed: {name}')
-            require(stats['temporal_mode'] == 'cooldown' and stats['speculation_mode'] == 'local' and
-                    stats['prefill_aware'] and stats['early_emit'] and not stats['defer_recheck_prefill'] and
-                    stats['defer_readmitted_recheck_prefill'], 'Frozen cooldown behavior changed')
-        elif variant == 'ablation':
-            require(stats['verify_calls'] == stats['graph_verify_calls'] == 0 and
-                    stats['decode_calls'] == stats['graph_decode_calls'], 'Ablation must be Q=1 graph only')
-
-    def snapshot(error=None):
-        write_json(partial, dict(status='incomplete', error=error, practice=report, diagnostics=diagnostic))
-
-    try:
-        # Unscored pinned canary through the independent oracle and all actual
-        # factories. This is outside the official 18 timed practice records.
-        req = canary['request']
-        expected = {req['request_id']: canary['expected_token_ids']}
-        ref = oracle_generate(ctx, req['prompt_ids'], req['output_tokens'])
-        compare_tokens({req['request_id']: ref}, expected, 'pinned independent oracle')
-        diagnostic['pinned_canary']['independent_oracle_exact'] = True
-        for variant in VARIANTS:
-            result, stats, config_ok = replay(variant, [req], 'burst')
-            check_variant(variant, result, stats, config_ok)
-            validate_trial(result, [req], 'burst', f'canary/{variant}')
-            compare_tokens(result['token_ids'], expected, f'canary/{variant}')
-            diagnostic['pinned_canary'][variant] = True
-            print(f'Pinned canary | {variant}: exact', flush=True)
-        snapshot()
-
-        for workload in WORKLOADS:
-            requests = inputs[workload]
-            print(f'\n{workload.upper()}: generating independent greedy oracle...', flush=True)
-            expected = {}
-            for r in requests:
-                expected[r['request_id']] = oracle_generate(ctx, r['prompt_ids'], r['output_tokens'])
-                print(f"Independent oracle: {r['request_id']} ({len(expected)}/{len(requests)})", flush=True)
-            diagnostic['oracle_token_ids'][workload] = expected
-            # Each variant appears in each position once. Reverse family order
-            # to reduce systematic first-run timing bias.
-            names = list(VARIANTS if workload == 'burst' else reversed(VARIANTS))
-            for i in range(TRIALS):
-                for variant in names[i:] + names[:i]:
-                    label = f'{workload}/{variant}/trial {i+1}'
-                    print(f'\n{label}', flush=True)
-                    result, stats, config_ok = replay(variant, requests, workload)
-                    # Preserve measured raw output even when correctness fails.
-                    report['workloads'][workload][variant]['trials'].append(result)
-                    diagnostic['workloads'][workload][variant]['internal_stats'].append(stats)
-                    check_variant(variant, result, stats, config_ok)
-                    metrics = validate_trial(result, requests, workload, label)
-                    compare_tokens(result['token_ids'], expected, label)
-                    metrics['exact_request_fraction'] = 1.0
-                    diagnostic['workloads'][workload][variant]['metrics'].append(metrics)
-                    print(json.dumps(metrics), flush=True)
-                    print('Counters:', json.dumps({k: stats[k] for k in ('prefill_calls', 'decode_calls', 'verify_calls',
-                          'q1_recheck_calls', 'serial_target_calls', 'total_target_forwards', 'gate_reason_counts') if k in stats}), flush=True)
-                    snapshot()
-
-        rows = validate_practice(report, inputs, canary, diagnostic['oracle_token_ids'])
-        diagnostic['summary'] = rows
-        diagnostic['validation'] = dict(status='passed', exact_replays=18, total_replays=18,
-                                        fresh_state_checked=True, independent_oracle_checked=True,
-                                        baseline_comparison_checked=True)
-        # Match evidence to exact official bytes; no stale sidecar may certify
-        # a different practice run. Do not publish incomplete raw output.
-        raw_text = json.dumps(report, indent=2, allow_nan=False) + '\n'
-        diagnostic['practice_sha256'] = hashlib.sha256(raw_text.encode('utf-8')).hexdigest()
-        # Explicit newline bytes keep the hash platform-independent.
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        temp = args.out.with_name(args.out.name + '.tmp')
-        temp.write_bytes(raw_text.encode('utf-8'))
-        write_json(args.diagnostics, diagnostic)
-        temp.replace(args.out)
-        partial.unlink(missing_ok=True)
-        print_summary(rows)
-        print(f'\nAll 18/18 replays exact. Saved {args.out} and {args.diagnostics}', flush=True)
-    except Exception as exc:
-        snapshot(error=dict(message=str(exc), traceback=traceback.format_exc()))
-        print(f'FAILED: {exc}. Partial evidence saved to {partial}; no incomplete practice.json published.', flush=True)
-        raise
+    """Compatibility CLI: the current adapter is F.12, not D.4.3."""
+    from benchmark.public_submission import main as release_main
+    require(args.inputs.resolve() == DEFAULT_INPUTS.resolve() and args.canary.resolve() == DEFAULT_CANARY.resolve(),
+            'F.12 release uses pinned public fixtures only')
+    release_main(['--stage', 'all', '--out', str(args.out), '--diagnostics', str(args.diagnostics)])
 
 
 def validate(args):
@@ -436,6 +295,10 @@ def validate(args):
     oracle = None
     if args.diagnostics.exists():
         diag = read_json(args.diagnostics)
+        if diag.get('stage') == 'benchmark' and 'manifest_sha256' in diag:
+            from benchmark.public_submission import main as release_main
+            release_main(['--stage','validate','--out',str(args.out),'--diagnostics',str(args.diagnostics)])
+            return
         require(diag.get('practice_sha256') == sha256(args.out), 'Diagnostics do not match practice.json')
         require(diag['settings']['input_sha256'] == sha256(args.inputs) and
                 diag['settings']['canary_sha256'] == sha256(args.canary), 'Diagnostics fixture fingerprints differ')
