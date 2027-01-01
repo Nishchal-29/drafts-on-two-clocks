@@ -30,6 +30,7 @@ MODE = 'isolated-variant-workers-v1'
 THREAD_ENV = ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'NUMEXPR_NUM_THREADS')
 SEED = 20270101
 TELEMETRY_FIELDS = ('clocks.current.sm', 'temperature.gpu', 'power.draw', 'clocks.current.memory')
+DEFAULT_WORKER_COOLDOWN_S = 25.0
 
 
 def runner_digest():
@@ -37,9 +38,10 @@ def runner_digest():
 
 
 def worker_order(seed):
-    order = list(VARIANTS)
-    random.Random(seed).shuffle(order)
-    return order
+    """Randomize F.12 variants while keeping long-running baseline last to avoid thermal skew."""
+    non_baseline = [v for v in VARIANTS if v != 'baseline']
+    random.Random(seed).shuffle(non_baseline)
+    return non_baseline + [v for v in VARIANTS if v == 'baseline']
 
 
 def workload_order(first, trial):
@@ -73,6 +75,8 @@ def preflight(args):
             'Inputs and output must not be inside the new worker evidence directory')
     require(args.qualification.is_file(), 'Numerical checkpoint missing; copy it from Colab or run numerical once')
     require(1.5 <= args.cooldown_s <= 10, 'Cooldown must be 1.5-10 seconds')
+    worker_cooldown_s = getattr(args, 'worker_cooldown_s', 0.0)
+    require(0.0 <= worker_cooldown_s <= 120.0, 'Worker cooldown must be 0-120 seconds')
     if args.stage == 'benchmark' and args.worker is None:
         require(not args.diagnostics.exists() and all(not p.exists() for p in derived.values()) and
                 not args.out.with_name(args.out.name + '.tmp').exists(),
@@ -101,6 +105,25 @@ def gpu_telemetry():
         return dict(ok=all(v is not None for v in values.values()), values=values)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return dict(ok=False, error=str(exc))
+
+
+def cool_between_workers(target_temp_c, max_wait_s, tolerance_c=2.0, poll_s=2.0):
+    """Wait between isolated workers until GPU temperature returns near the initial baseline."""
+    if max_wait_s <= 0 or target_temp_c is None:
+        return dict(waited_s=0.0, target_temp_c=target_temp_c, tolerance_c=tolerance_c, telemetry=None)
+    snap = gpu_telemetry()
+    if not snap.get('ok'):
+        return dict(waited_s=0.0, target_temp_c=target_temp_c, tolerance_c=tolerance_c, telemetry=snap)
+    start = time.monotonic()
+    deadline = start + max_wait_s
+    while snap.get('ok') and snap['values']['temperature.gpu'] > target_temp_c + tolerance_c:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_s, remaining))
+        snap = gpu_telemetry()
+    return dict(waited_s=round(time.monotonic() - start, 3), target_temp_c=target_temp_c,
+                tolerance_c=tolerance_c, telemetry=snap)
 
 
 def owner_check(row, variant, previous):
@@ -235,6 +258,7 @@ def merge_worker(report, diagnostic, worker):
 
 
 def assemble(ref, digest, qualification_digest, source_digest, args):
+    worker_cooldown_s = getattr(args, 'worker_cooldown_s', 0.0)
     report = dict(environment=ref['environment'],
                   workloads={f: {v: dict(trials=[]) for v in VARIANTS} for f in WORKLOADS})
     diagnostic = dict(stage='benchmark', mode=MODE, complete=False, release_ready=False,
@@ -243,7 +267,8 @@ def assemble(ref, digest, qualification_digest, source_digest, args):
                       settings=dict(trials=TRIALS, optimized=frozen.OPTIMIZED, ablation=frozen.ABLATION,
                                     optimized_options=dict(frozen.OPTIONS), input_sha256=sha256(frozen.INPUTS),
                                     canary_sha256=sha256(frozen.CANARY), seed=args.seed, cooldown_s=args.cooldown_s,
-                                    warmups_per_workload=1, workers_per_variant=1),
+                                    worker_cooldown_s=worker_cooldown_s, warmups_per_workload=1,
+                                    workers_per_variant=1),
                       worker_order=worker_order(args.seed), workers=[], canary={},
                       oracle_token_ids={f: ref['cases'][f]['expected'] for f in WORKLOADS},
                       workloads={f: {v: [] for v in VARIANTS} for f in WORKLOADS})
@@ -270,7 +295,16 @@ def benchmark(args, ref, digest, qualification_digest, source_digest, paths):
     try:
         print('ISOLATED WORKER ORDER', diagnostic['worker_order'], flush=True)
         env = dict(os.environ, **dict.fromkeys(THREAD_ENV, '1'))
+        worker_cooldown_s = getattr(args, 'worker_cooldown_s', 0.0)
+        target_temp_c = None
         for index, variant in enumerate(diagnostic['worker_order']):
+            thermal_wait = None
+            if index > 0 and worker_cooldown_s > 0:
+                thermal_wait = cool_between_workers(target_temp_c, worker_cooldown_s)
+                if thermal_wait['waited_s'] > 0:
+                    temp = (thermal_wait['telemetry'] or {}).get('values', {}).get('temperature.gpu')
+                    print('INTER-WORKER COOLDOWN', variant, f"waited={thermal_wait['waited_s']}s",
+                          f'temp={temp}C', f'target<={target_temp_c}+2C', flush=True)
             first = WORKLOADS[index % len(WORKLOADS)]
             path = paths['workers'] / (variant + '.json')
             cmd = [sys.executable, '-u', '-m', MODULE, '--stage', 'benchmark', '--worker', variant,
@@ -283,12 +317,17 @@ def benchmark(args, ref, digest, qualification_digest, source_digest, paths):
             require(rc == 0 and path.is_file(), f'{variant} isolated worker failed ({rc}); see {path}')
             worker = read_json(path)
             validate_worker(worker, ref, variant, first, digest, qualification_digest, source_digest, args.cooldown_s)
+            if target_temp_c is None:
+                before_tel = worker.get('canary', {}).get('gpu_telemetry', {}).get('before', {})
+                if before_tel.get('ok'):
+                    target_temp_c = before_tel['values'].get('temperature.gpu')
             require(worker['pid'] != os.getpid() and worker['pid'] not in {w['pid'] for w in diagnostic['workers']},
                     'Expected three distinct isolated worker processes')
             merge_worker(report, diagnostic, worker)
             diagnostic['workers'].append(dict(variant=variant, file=path.relative_to(args.diagnostics.parent).as_posix(),
                                               sha256=sha256(path), pid=worker['pid'], first_workload=first,
-                                              owner_final=worker['owner_final'], returncode=rc))
+                                              owner_final=worker['owner_final'], returncode=rc,
+                                              thermal_wait=thermal_wait))
             write_json(paths['partial'], diagnostic)
         # Recheck the immutable inputs after the workers, before any publication.
         require(frozen.verified_reference()[1] == digest and sha256(args.qualification) == qualification_digest and
@@ -359,6 +398,7 @@ def main(argv=None):
     p.add_argument('--diagnostics', type=Path, required=True)
     p.add_argument('--out', type=Path, default=RESULTS / 'practice.json')
     p.add_argument('--cooldown-s', type=float, default=1.5)
+    p.add_argument('--worker-cooldown-s', type=float, default=DEFAULT_WORKER_COOLDOWN_S)
     p.add_argument('--seed', type=int, default=SEED)
     p.add_argument('--worker', choices=VARIANTS, help=argparse.SUPPRESS)
     p.add_argument('--first-workload', choices=WORKLOADS, help=argparse.SUPPRESS)

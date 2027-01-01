@@ -1,4 +1,4 @@
-"""Finalize the measured F.12 release without rewriting its historical review.
+"""Finalize or strictly promote measured F.12 public practice evidence.
 
 The explicit, hash-bound TTFT review acceptance applies to one completed run.
 Original manifests, numerical checkpoint, diagnostics and worker files are
@@ -18,9 +18,11 @@ from phase_e_tools import TRIALS, VARIANTS, WORKLOADS, print_summary, read_json,
 ROOT = frozen.ROOT
 RESULTS = ROOT / 'results'
 QUALIFICATION = RESULTS / 'f12_integration_20270101T115050921962Z.json'
-DIAGNOSTICS = RESULTS / 'f12_submission_isolated_20270101T130556112766Z.json'
+DIAGNOSTICS = RESULTS / 'f12_submission_isolated_20270101T193529682527Z.json'
+CANDIDATE = RESULTS / 'f12_practice_clean_20270101T193529682527Z.json'
 PRACTICE = RESULTS / 'practice.json'
 ACCEPTANCE = RESULTS / 'f12_release_acceptance.json'
+PREVIOUS_ACCEPTANCE = RESULTS / 'f12_release_acceptance_20270101T130556112766Z.json'
 CLEANUP = RESULTS / 'f12_cleanup_receipt.json'
 POLICY = 'f12-explicit-historical-ttft-review-v1'
 TTFT_ONLY = {(f, 'p95_ttft_ms') for f in WORKLOADS}
@@ -139,9 +141,9 @@ def review_exception(result, approval=None, reason=None):
     return reviewed
 
 
-def make_receipt(result, approval, reason, created):
+def make_receipt(result, approval, reason, created, supersedes=None):
     deviations = review_exception(result, approval, reason)
-    return dict(schema=POLICY, created_utc=created, accepted=True, publication='final-f12-public-practice',
+    receipt = dict(schema=POLICY, created_utc=created, accepted=True, publication='final-f12-public-practice',
                 finalizer_sha256=sha256(Path(__file__)), manifest_sha256=result['manifest_sha256'],
                 runner_sha256=result['runner_sha256'], qualification=result['qualification'], diagnostics=result['diagnostics'],
                 source_candidate=result['raw'], workers=result['workers'], practice_sha256=result['raw']['sha256'],
@@ -151,6 +153,10 @@ def make_receipt(result, approval, reason, created):
                 original_timing_review=result['review'], historical_review_passed=result['review']['passed'],
                 accepted_ttft_deviations=deviations, approval=dict(diagnostics_sha256=approval, reason=reason),
                 summary=result['summary'], note='Original historical review retained unchanged; acceptance is scoped to these exact evidence bytes. Public proxy is not a hidden judge score.')
+    if supersedes is not None:
+        require(not deviations and result['review']['passed'], 'A promotion must pass the strict review')
+        receipt['supersedes'] = supersedes
+    return receipt
 
 
 def publish_bytes(source, target, expected_digest, *, allow_current=None):
@@ -178,10 +184,31 @@ def publish_bytes(source, target, expected_digest, *, allow_current=None):
             tmp.unlink()
 
 
+def verify_previous_acceptance(path=PREVIOUS_ACCEPTANCE):
+    """Check the prior receipt against the immutable cleanup anchor and its evidence.
+
+    The prior runner and finalizer have since changed; do not reinterpret its
+    old failed review with the current runner or rewrite any historical bytes.
+    """
+    prior = read_json(path)
+    cleanup = read_json(CLEANUP)
+    require(cleanup['complete'] is True and sha256(path) == cleanup['acceptance_sha256'] and
+            prior['accepted'] is True and prior['manifest_sha256'] == cleanup['manifest_sha256'],
+            'Previous acceptance does not match the cleanup anchor')
+    for item in (prior['qualification'], prior['diagnostics'], prior['source_candidate'], *prior['workers']):
+        require(evidence(ROOT/item['path'])['sha256'] == item['sha256'], 'Previous acceptance evidence changed: '+item['path'])
+    require(prior['practice_sha256'] == prior['source_candidate']['sha256'], 'Previous practice hash mismatch')
+    return prior
+
+
 def verify_receipt():
     receipt = read_json(ACCEPTANCE)
     result = validate_evidence(ROOT/receipt['qualification']['path'], ROOT/receipt['diagnostics']['path'], ROOT/receipt['source_candidate']['path'])
-    expected = make_receipt(result, receipt['approval']['diagnostics_sha256'], receipt['approval']['reason'], receipt['created_utc'])
+    supersedes = receipt.get('supersedes')
+    if supersedes is not None:
+        verify_previous_acceptance()
+        require(supersedes == evidence(PREVIOUS_ACCEPTANCE), 'Superseded receipt hash/path mismatch')
+    expected = make_receipt(result, receipt['approval']['diagnostics_sha256'], receipt['approval']['reason'], receipt['created_utc'], supersedes)
     require(receipt == expected and sha256(PRACTICE) == receipt['practice_sha256'], 'Acceptance receipt or official practice changed')
     return receipt
 
@@ -199,6 +226,43 @@ def finalize(qualification, diagnostics, raw, approval, reason):
     require(not ACCEPTANCE.exists(), 'Acceptance already exists')
     write_json(ACCEPTANCE, receipt)
     return verify_receipt()
+
+
+def promote(qualification, diagnostics, raw):
+    """Replace the original acceptance with a strictly passing fresh run.
+
+    Preserve the previous acceptance byte-for-byte; the cleanup receipt still
+    binds that original decision. No threshold exceptions or timing edits.
+    """
+    result = validate_evidence(qualification, diagnostics, raw)
+    require(result['original_release_ready'] and result['review']['passed'], 'Promotion requires a strictly passing run')
+    public_and_hard_limits(result)
+    current = read_json(ACCEPTANCE)
+    if current.get('supersedes') is not None:
+        receipt = verify_receipt()
+        require(receipt['diagnostics'] == result['diagnostics'] and receipt['source_candidate'] == result['raw'],
+                'Existing promotion belongs to another run')
+        return receipt
+    prior = verify_previous_acceptance(ACCEPTANCE)
+    old_digest = sha256(ACCEPTANCE)
+    require(sha256(PRACTICE) == prior['practice_sha256'], 'Existing practice does not match previous acceptance')
+    require(prior['manifest_sha256'] == result['manifest_sha256'] and prior['qualification'] == result['qualification'],
+            'Promotion must retain the frozen adapter and numerical checkpoint')
+    publish_bytes(ACCEPTANCE, PREVIOUS_ACCEPTANCE, old_digest)
+    receipt = make_receipt(result, None, None, datetime.now(timezone.utc).isoformat(), evidence(PREVIOUS_ACCEPTANCE))
+    require(sha256(ACCEPTANCE) == old_digest, 'Previous acceptance changed before publication')
+    publish_bytes(raw, PRACTICE, receipt['practice_sha256'], allow_current=prior['practice_sha256'])
+    try:
+        write_json(ACCEPTANCE, receipt)
+        verified = verify_receipt()
+        verify_cleanup(verified)
+        return verified
+    except BaseException:
+        # Restore the original bytes if the new receipt or archive verification fails.
+        publish_bytes(ROOT/prior['source_candidate']['path'], PRACTICE, prior['practice_sha256'], allow_current=receipt['practice_sha256'])
+        if sha256(ACCEPTANCE) != old_digest:
+            publish_bytes(PREVIOUS_ACCEPTANCE, ACCEPTANCE, old_digest, allow_current=sha256(ACCEPTANCE))
+        raise
 
 
 def cleanup_plan():
@@ -221,7 +285,12 @@ def cleanup_plan():
 
 def verify_cleanup(receipt):
     data = read_json(CLEANUP)
-    require(data['complete'] is True and data['acceptance_sha256'] == sha256(ACCEPTANCE) and
+    acceptance_digest = sha256(ACCEPTANCE)
+    if receipt.get('supersedes') is not None:
+        verify_previous_acceptance()
+        require(receipt['supersedes'] == evidence(PREVIOUS_ACCEPTANCE), 'Cleanup superseded receipt mismatch')
+        acceptance_digest = receipt['supersedes']['sha256']
+    require(data['complete'] is True and data['acceptance_sha256'] == acceptance_digest and
             data['manifest_sha256'] == receipt['manifest_sha256'], 'Cleanup receipt does not match accepted release')
     for row in data['moves']:
         src, dest = (ROOT/row['source']).resolve(), (ROOT/row['destination']).resolve()
@@ -305,7 +374,7 @@ def reproduce(qualification, out):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--stage', choices=('review', 'finalize', 'verify', 'cleanup', 'reproduce'), default='review')
+    p.add_argument('--stage', choices=('review', 'finalize', 'promote', 'verify', 'cleanup', 'reproduce'), default='review')
     p.add_argument('--qualification', type=Path, default=QUALIFICATION)
     p.add_argument('--diagnostics', type=Path, default=DIAGNOSTICS)
     p.add_argument('--candidate', type=Path)
@@ -324,13 +393,18 @@ def main(argv=None):
     elif a.stage == 'reproduce':
         reproduce(a.qualification.resolve(), a.out.resolve())
     else:
-        raw = (a.candidate or isolated.paths_for(a.diagnostics)['candidate']).resolve()
+        default_raw = CANDIDATE if a.diagnostics.resolve() == DIAGNOSTICS.resolve() else isolated.paths_for(a.diagnostics)['candidate']
+        raw = (a.candidate or default_raw).resolve()
         if a.stage == 'review':
             result = validate_evidence(a.qualification, a.diagnostics, raw)
             public_and_hard_limits(result)
             print_summary(result['summary'])
             print('Diagnostics SHA-256:', result['diagnostics']['sha256'])
             print('Original timing review:', json.dumps(result['review'], indent=2))
+        elif a.stage == 'promote':
+            require(a.accept_ttft_review is None and a.reason is None, 'Promotion does not allow review exceptions')
+            receipt = promote(a.qualification, a.diagnostics, raw)
+            print('F.12 STRICT PROMOTION:', PRACTICE, '; historical review passed:', receipt['historical_review_passed'])
         else:
             receipt = finalize(a.qualification, a.diagnostics, raw, a.accept_ttft_review, a.reason)
             print('F.12 ACCEPTED:', PRACTICE, '; historical review passed:', receipt['historical_review_passed'])

@@ -32,6 +32,8 @@ class IsolationTests(unittest.TestCase):
     def test_worker_schedule(self):
         self.assertEqual(set(iso.worker_order(12)), set(iso.VARIANTS))
         self.assertEqual(iso.worker_order(12), iso.worker_order(12))
+        self.assertEqual(iso.worker_order(iso.SEED), ['optimized', 'ablation', 'baseline'])
+        self.assertTrue(all(iso.worker_order(seed)[-1]=='baseline' for seed in range(20)))
         self.assertEqual(iso.workload_order('pressure', 0), ('pressure', 'burst'))
         self.assertEqual(iso.workload_order('pressure', 1), ('burst', 'pressure'))
 
